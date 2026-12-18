@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AutoGUI 伴侣</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="shell">
+    <div class="header">
+      <div class="logo" aria-hidden="true"></div>
+      <h1 id="app-title">AutoGUI 伴侣</h1>
+      <span id="session" class="pill pill-idle">待机</span>
+      <button id="toggle-settings" class="btn-icon" title="打开/关闭自定义审批与安全设置">设置</button>
+    </div>
+
+    <div id="conn-error" class="notice error hidden"></div>
+
+    <div id="status-view" class="view">
+      <div class="card privacy-card">
+        <div class="card-title">
+          <span id="lbl-privacy">隐私保护</span>
+          <span id="privacy" class="pill pill-idle">私有模式 · 未截屏</span>
+        </div>
+        <div id="privacy-detail" class="privacy-detail">未绑定目标窗口，当前不会采集任何屏幕内容。</div>
+      </div>
+
+      <div id="paused-banner" class="paused-banner hidden">
+        <strong id="lbl-paused-title">Agent 操作已暂停。</strong>
+        <span id="pause-reason"></span>
+        <div id="lbl-paused-hint" class="muted" style="margin-top:4px">重新调用 <span class="mono">gui_bind_session</span> 即可恢复授权。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span id="lbl-connection">连接状态</span></div>
+        <div class="rows">
+          <div class="row">
+            <span class="label" id="lbl-agent">接入客户端</span>
+            <span class="value" id="agent">等待连接</span>
+          </div>
+          <div class="row">
+            <span class="label"></span>
+            <span class="value sub" id="agent-state" style="margin-left:0"></span>
+          </div>
+          <div class="row">
+            <span class="label" id="lbl-mode">运行模式</span>
+            <span class="value"><span id="mode" class="mode-chip">演练 (dry-run)</span></span>
+          </div>
+          <div class="row">
+            <span class="label" id="lbl-target">绑定窗口</span>
+            <span class="value"><span id="target">未绑定</span><span id="target-sub" class="sub"></span></span>
+          </div>
+          <div class="row">
+            <span class="label" id="lbl-drive">键鼠接管</span>
+            <span class="value">
+              <button id="toggle-drive" class="btn-ghost" style="padding:3px 10px;font-size:12px" title="仅本地手动开启 Drive 真实键鼠控制。随时动鼠标或连按两次 Esc 立即抢回控制权。">允许接管：关</button>
+            </span>
+          </div>
+          <div class="row">
+            <span class="label" id="lbl-workspace">防遮挡</span>
+            <span class="value">
+              <span class="seg-group" role="group" aria-label="工作区防遮挡">
+                <button id="guard-behind" class="seg-btn" data-guard="behind">后台压底</button>
+                <button id="guard-split" class="seg-btn" data-guard="split">左右分屏</button>
+                <button id="guard-off" class="seg-btn" data-guard="off">关闭</button>
+              </span>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="stop-row">
+        <button id="stop" class="btn-stop" title="立即取消待审批项、释放所有按住的按键/鼠标并暂停会话">紧急停止</button>
+        <button id="show-numbers" class="btn-ghost" title="在可交互控件上显示编号徽章（持续 20 秒）">控件编号</button>
+        <button id="hide-numbers" class="btn-ghost" title="隐藏控件编号">隐藏</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span id="lbl-activity">最近活动</span>
+          <span id="numbers-info" class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">未显示编号</span>
+        </div>
+        <ul id="activity" class="activity"></ul>
+      </div>
+
+      <div class="footer">
+        <span class="endpoint mono" id="mcp">MCP 接口：未启动</span>
+        <span id="pending-flag" class="hidden"></span>
+      </div>
+    </div>
+
+    <div id="settings-view" class="view hidden">
+      <div class="tab-bar" role="tablist">
+        <button id="tab-rules" class="tab-btn active" data-tab="rules">应用规则 (0)</button>
+        <button id="tab-defaults" class="tab-btn" data-tab="defaults">全局默认</button>
+        <button id="tab-general" class="tab-btn" data-tab="general">通用</button>
+      </div>
+
+      <!-- Tab 1: Per-App Rules -->
+      <div id="panel-rules" class="tab-panel">
+        <div class="card">
+          <div class="card-title">
+            <span id="lbl-rules-head">按应用 / 窗口规则（自上而下优先匹配）</span>
+            <button id="btn-new-rule" class="btn-mini">+ 新增规则</button>
+          </div>
+          <div id="lbl-rules-tip" class="muted" style="font-size:11.5px;margin-bottom:8px">
+            审批弹窗里点「本应用以后放行」也会自动记在这里，随时可开关或删除。
+          </div>
+
+          <div id="rule-form" class="rule-form hidden">
+            <div class="form-row">
+              <label id="lbl-f-app" for="rule-app">目标程序</label>
+              <div class="input-with-btn">
+                <input id="rule-app" type="text" placeholder="WeChat.exe / msedge.exe / *" />
+                <button id="rule-fill-current" type="button" class="btn-mini" title="填入当前已绑定的程序名">当前</button>
+              </div>
+            </div>
+            <div class="form-row">
+              <label id="lbl-f-title" for="rule-title">窗口标题包含（可选）</label>
+              <input id="rule-title" type="text" placeholder="例如：收银台、生产环境（留空则匹配全部）" />
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label id="lbl-f-matcher" for="rule-matcher">匹配对象</label>
+                <select id="rule-matcher">
+                  <option value="send">发送类消息</option>
+                  <option value="any_click">全部点击</option>
+                  <option value="control_name">按钮名包含…</option>
+                  <option value="delete">删除类</option>
+                  <option value="payment">支付类</option>
+                  <option value="shortcut">高危快捷键</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label id="lbl-f-action" for="rule-action">执行策略</label>
+                <select id="rule-action">
+                  <option value="allow">自动放行</option>
+                  <option value="confirm">弹窗确认</option>
+                  <option value="deny">直接禁止</option>
+                </select>
+              </div>
+            </div>
+            <div id="rule-kw-row" class="form-row hidden">
+              <label id="lbl-f-kw" for="rule-keyword">按钮名称包含</label>
+              <input id="rule-keyword" type="text" placeholder="例如：发送、导出、刷新" />
+            </div>
+            <div class="form-row">
+              <label id="lbl-f-guard" for="rule-guard">该应用防遮挡（可选）</label>
+              <select id="rule-guard">
+                <option value="">跟随全局默认</option>
+                <option value="behind">后台压底 (Behind)</option>
+                <option value="split">左右分屏 (Split)</option>
+                <option value="off">关闭保护 (Off)</option>
+              </select>
+            </div>
+            <div class="form-actions">
+              <button id="rule-add-submit" type="button" class="btn-primary">添加并立即生效</button>
+              <button id="rule-add-cancel" type="button" class="btn-ghost">取消</button>
+            </div>
+          </div>
+
+          <ul id="rules-list" class="rules-list"></ul>
+
+          <div id="rules-empty" class="empty-box">
+            <div id="lbl-rules-empty" class="muted" style="font-size:12px;margin-bottom:8px">还没有应用规则。你可以点右上角新增，或直接用下方模板一键添加：</div>
+            <div class="tpl-row">
+              <button id="tpl-wechat" class="btn-mini">+ 微信发消息免审</button>
+              <button id="tpl-checkout" class="btn-mini">+ 浏览器收银台必确认</button>
+              <button id="tpl-paint" class="btn-mini">+ 画图 3D 左右分屏</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Global Defaults -->
+      <div id="panel-defaults" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-title"><span id="lbl-presets">快捷预设（未命中应用规则时的兜底）</span></div>
+          <div class="preset-row">
+            <button id="preset-balanced" class="seg-btn">日常推荐</button>
+            <button id="preset-safe-send" class="seg-btn">拦截发消息</button>
+            <button id="preset-strict" class="seg-btn">严格模式</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span id="lbl-rules">全局默认需要弹窗确认的操作</span></div>
+          <div class="check-list">
+            <label class="check-item">
+              <input type="checkbox" id="opt-payment" />
+              <span><strong id="lbl-opt-payment">支付 / 转账 / 下单</strong><small id="sub-opt-payment">支付、付款、购买、转账、pay、buy、checkout…</small></span>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" id="opt-delete" />
+              <span><strong id="lbl-opt-delete">删除 / 清空 / 格式化</strong><small id="sub-opt-delete">删除、移除、清空、delete、remove、Shift+Delete…</small></span>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" id="opt-send" />
+              <span><strong id="lbl-opt-send">发送 / 回复 / 发布消息</strong><small id="sub-opt-send">微信发送、提交、发布、回复、转发、send、submit…</small></span>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" id="opt-shortcuts" />
+              <span><strong id="lbl-opt-shortcuts">高危系统快捷键</strong><small id="sub-opt-shortcuts">Alt+F4、Win+*、Ctrl+Shift+Esc</small></span>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" id="opt-normal-click" />
+              <span><strong id="lbl-opt-normal">普通按钮点击 (press #N)</strong><small id="sub-opt-normal">关闭后，普通按钮/链接点击将直接执行</small></span>
+            </label>
+          </div>
+          <div id="lbl-rule-floor" class="rule-note" style="margin-top:8px">安全底线：密码框与 Ctrl+Alt+Delete 始终硬拒绝，不可通过任何规则绕过。</div>
+        </div>
+      </div>
+
+      <!-- Tab 3: General -->
+      <div id="panel-general" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-title"><span id="lbl-prefs">工作区与交互偏好</span></div>
+          <div class="pref-grid">
+            <label class="pref-row">
+              <span id="lbl-pref-lang">界面语言 / Language</span>
+              <select id="opt-lang">
+                <option value="zh">简体中文</option>
+                <option value="en">English</option>
+              </select>
+            </label>
+            <label class="pref-row">
+              <span id="lbl-pref-guard">默认防遮挡模式</span>
+              <select id="opt-guard">
+                <option value="behind">后台压底 (Behind)</option>
+                <option value="split">左右分屏 (Split)</option>
+                <option value="off">关闭保护 (Off)</option>
+              </select>
+            </label>
+            <label class="pref-row">
+              <span id="lbl-pref-timeout">审批弹窗超时 (秒)</span>
+              <input id="opt-timeout-s" type="number" min="3" max="60" step="1" value="20" />
+            </label>
+            <label class="pref-row">
+              <span id="lbl-pref-tol">Drive 接管灵敏度</span>
+              <select id="opt-tolerance">
+                <option value="sensitive">灵敏 (5 px)</option>
+                <option value="standard">标准 (10 px)</option>
+                <option value="controller">宽松 (16 px)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-actions">
+          <button id="settings-save" class="btn-primary">保存通用设置</button>
+          <button id="settings-reset" class="btn-ghost">恢复全部默认</button>
+        </div>
+        <div class="footer">
+          <span class="endpoint mono" id="settings-path">settings.json</span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="index.js"></script>
+</body>
+</html>

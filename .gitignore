@@ -1,0 +1,7 @@
+/target
+/dist
+**/*.rs.bk
+runs/
+apps/desktop/src-tauri/gen/
+.DS_Store
+Thumbs.db

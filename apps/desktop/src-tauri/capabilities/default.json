@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "AutoGUI companion windows (status panel, approval popup, overlay)",
+  "windows": ["main", "approval", "overlay"],
+  "permissions": ["core:default", "core:event:default"]
+}

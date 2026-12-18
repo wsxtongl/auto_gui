@@ -1,0 +1,438 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:autogui:protocol:v1",
+  "title": "AutoGUI Client-Daemon Protocol v1",
+  "description": "Local loopback WebSocket wire contract between autogui-daemon (OS engine + safety gate + MCP bridge) and UI shells or external brains. Text frames carry JSON Envelopes validated by this schema; binary frames carry media payloads.",
+  "x-version": 1,
+  "x-endpoint": {
+    "path": "/v1/session",
+    "default_url": "ws://127.0.0.1:8765/v1/session",
+    "listen": "127.0.0.1 loopback only by default; remote brains require wss:// and explicit opt-in"
+  },
+  "x-media": {
+    "header_struct": ">BdI",
+    "header_bytes": 13,
+    "header_fields": ["kind:uint8", "ts:float64", "seq:uint32"],
+    "byte_order": "big-endian header; little-endian PCM16 audio samples",
+    "kinds": {
+      "1": { "name": "screen_frame", "direction": "daemon-to-brain", "payload": "JPEG" },
+      "2": { "name": "audio_in", "direction": "shell-to-daemon", "payload": "PCM16 16kHz/24kHz mono" },
+      "3": { "name": "voice_out", "direction": "daemon-to-shell", "payload": "PCM16 24kHz mono" },
+      "4": { "name": "roi_preview", "direction": "daemon-to-shell", "payload": "PNG/JPEG cropped approval preview" }
+    }
+  },
+  "x-modes": ["dry-run", "background", "drive", "guide"],
+  "x-default-mode": "dry-run",
+  "x-consent-policy": "A timer expiring or window focus loss MUST cancel the action (never auto-approve).",
+  "$ref": "#/$defs/Envelope",
+  "$defs": {
+    "Envelope": {
+      "type": "object",
+      "required": ["type", "id", "ts", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "session.create",
+            "session.created",
+            "session.bind",
+            "session.state",
+            "media.frame.meta",
+            "ax.query",
+            "ax.elements",
+            "numbered.show",
+            "numbered.hide",
+            "command.batch",
+            "command.results",
+            "input.nack",
+            "confirm.request",
+            "confirm.reply",
+            "overlay.draw",
+            "overlay.event",
+            "workflow.set",
+            "workflow.run",
+            "clock.report",
+            "stop.trigger",
+            "error"
+          ]
+        },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "session": { "type": ["string", "null"], "maxLength": 128 },
+        "ts": { "type": "number", "minimum": 0 },
+        "data": { "type": "object" }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "session.create" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/SessionCreate" } } } },
+        { "if": { "properties": { "type": { "const": "session.created" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/SessionCreated" } } } },
+        { "if": { "properties": { "type": { "const": "session.bind" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/SessionBind" } } } },
+        { "if": { "properties": { "type": { "const": "session.state" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/SessionState" } } } },
+        { "if": { "properties": { "type": { "const": "media.frame.meta" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/FrameMeta" } } } },
+        { "if": { "properties": { "type": { "const": "ax.query" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/AxQuery" } } } },
+        { "if": { "properties": { "type": { "const": "ax.elements" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/AxElements" } } } },
+        { "if": { "properties": { "type": { "const": "numbered.show" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/NumberedShow" } } } },
+        { "if": { "properties": { "type": { "const": "numbered.hide" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/Empty" } } } },
+        { "if": { "properties": { "type": { "const": "command.batch" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/CommandBatch" } } } },
+        { "if": { "properties": { "type": { "const": "command.results" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/CommandResults" } } } },
+        { "if": { "properties": { "type": { "const": "input.nack" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/InputNack" } } } },
+        { "if": { "properties": { "type": { "const": "confirm.request" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/ConfirmRequest" } } } },
+        { "if": { "properties": { "type": { "const": "confirm.reply" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/ConfirmReply" } } } },
+        { "if": { "properties": { "type": { "const": "overlay.draw" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/OverlayDraw" } } } },
+        { "if": { "properties": { "type": { "const": "overlay.event" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/OverlayEvent" } } } },
+        { "if": { "properties": { "type": { "const": "workflow.set" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/WorkflowSet" } } } },
+        { "if": { "properties": { "type": { "const": "workflow.run" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/WorkflowRun" } } } },
+        { "if": { "properties": { "type": { "const": "clock.report" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/ClockReport" } } } },
+        { "if": { "properties": { "type": { "const": "stop.trigger" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/StopTrigger" } } } },
+        { "if": { "properties": { "type": { "const": "error" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/ErrorPayload" } } } }
+      ]
+    },
+    "Empty": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "Rect": {
+      "type": "array",
+      "items": { "type": "integer" },
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "[x, y, width, height] in physical frame pixels"
+    },
+    "ProcessIdentity": {
+      "type": "object",
+      "required": ["pid", "start_time_ns", "executable"],
+      "additionalProperties": false,
+      "properties": {
+        "pid": { "type": "integer", "minimum": 1 },
+        "start_time_ns": { "type": "integer", "minimum": 0 },
+        "executable": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "window_title": { "type": ["string", "null"], "maxLength": 512 }
+      }
+    },
+    "Mode": {
+      "enum": ["dry-run", "background", "drive", "guide"]
+    },
+    "PointerTolerance": {
+      "enum": ["sensitive", "standard", "controller"]
+    },
+    "SessionCreate": {
+      "type": "object",
+      "required": ["client", "platform", "mode"],
+      "additionalProperties": false,
+      "properties": {
+        "client": { "type": "string", "maxLength": 128 },
+        "platform": { "enum": ["windows", "macos", "linux"] },
+        "mode": { "$ref": "#/$defs/Mode" },
+        "capture_scope": { "enum": ["private", "screen"], "default": "private" },
+        "drive_consent": { "type": "boolean", "default": false },
+        "pointer_tolerance": { "$ref": "#/$defs/PointerTolerance", "default": "standard" },
+        "capabilities": {
+          "type": "array",
+          "items": { "enum": ["ax.elements", "ax.query", "overlay.draw", "overlay.numbered", "confirm.ui", "roi.verify", "voice.local", "workflows"] }
+        },
+        "owner_nonce": { "type": "string", "pattern": "^[A-Za-z0-9]{32,128}$" },
+        "owner_proof": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "SessionCreated": {
+      "type": "object",
+      "required": ["session", "platform", "mode", "capabilities"],
+      "additionalProperties": false,
+      "properties": {
+        "session": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "platform": { "enum": ["windows", "macos", "linux"] },
+        "mode": { "$ref": "#/$defs/Mode" },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "elevated_warning": { "type": "boolean" }
+      }
+    },
+    "SessionBind": {
+      "type": "object",
+      "required": ["capture_scope"],
+      "additionalProperties": false,
+      "properties": {
+        "capture_scope": { "enum": ["private", "screen"] },
+        "target_app": { "type": ["string", "null"], "maxLength": 256 },
+        "target_pid": { "type": ["integer", "null"], "minimum": 1 },
+        "mode": { "$ref": "#/$defs/Mode" }
+      }
+    },
+    "SessionState": {
+      "type": "object",
+      "required": ["mode", "capture_scope", "paused"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "$ref": "#/$defs/Mode" },
+        "capture_scope": { "enum": ["private", "screen"] },
+        "bound_process": { "anyOf": [{ "$ref": "#/$defs/ProcessIdentity" }, { "type": "null" }] },
+        "paused": { "type": "boolean" },
+        "pause_reason": { "type": ["string", "null"], "maxLength": 256 },
+        "active_agent": { "type": ["string", "null"], "maxLength": 128 }
+      }
+    },
+    "FrameMeta": {
+      "type": "object",
+      "required": ["seq", "width", "height", "dpi_scale", "capture_scope", "password_masked"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "dpi_scale": { "type": "number", "exclusiveMinimum": 0 },
+        "capture_scope": { "enum": ["private", "screen"] },
+        "changed": { "type": "boolean" },
+        "password_masked": { "type": "boolean" },
+        "owner": { "anyOf": [{ "$ref": "#/$defs/ProcessIdentity" }, { "type": "null" }] }
+      }
+    },
+    "AxQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": { "type": ["string", "null"], "maxLength": 64 },
+        "name_contains": { "type": ["string", "null"], "maxLength": 200 },
+        "max_results": { "type": "integer", "minimum": 1, "maximum": 128, "default": 48 }
+      }
+    },
+    "AxElement": {
+      "type": "object",
+      "required": ["ref_id", "role", "rect", "enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "ref_id": { "type": "integer", "minimum": 1 },
+        "role": { "type": "string", "maxLength": 64 },
+        "name": { "type": ["string", "null"], "maxLength": 256 },
+        "rect": { "$ref": "#/$defs/Rect" },
+        "enabled": { "type": "boolean" },
+        "patterns": {
+          "type": "array",
+          "items": { "enum": ["invoke", "toggle", "select", "expand", "value", "focus"] }
+        }
+      }
+    },
+    "AxElements": {
+      "type": "object",
+      "required": ["generation", "elements"],
+      "additionalProperties": false,
+      "properties": {
+        "generation": { "type": "integer", "minimum": 0 },
+        "owner": { "anyOf": [{ "$ref": "#/$defs/ProcessIdentity" }, { "type": "null" }] },
+        "elements": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/AxElement" } }
+      }
+    },
+    "NumberedShow": {
+      "type": "object",
+      "required": ["ttl_ms", "badges"],
+      "additionalProperties": false,
+      "properties": {
+        "ttl_ms": { "type": "integer", "minimum": 1000, "maximum": 60000, "default": 20000 },
+        "badges": {
+          "type": "array",
+          "maxItems": 48,
+          "items": {
+            "type": "object",
+            "required": ["number", "ref_id", "rect"],
+            "additionalProperties": false,
+            "properties": {
+              "number": { "type": "integer", "minimum": 1, "maximum": 48 },
+              "ref_id": { "type": "integer", "minimum": 1 },
+              "rect": { "$ref": "#/$defs/Rect" }
+            }
+          }
+        }
+      }
+    },
+    "CommandBatch": {
+      "type": "object",
+      "required": ["batch_id", "origin", "lines"],
+      "additionalProperties": false,
+      "properties": {
+        "batch_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "origin": { "enum": ["user", "mcp", "planner", "live", "workflow"] },
+        "verify_roi": { "type": "boolean", "default": true },
+        "abort_on_unchanged": { "type": "boolean", "default": true },
+        "lines": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "required": ["cmd_id", "dsl"],
+            "additionalProperties": false,
+            "properties": {
+              "cmd_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "dsl": { "type": "string", "minLength": 1, "maxLength": 1200 },
+              "element_ref": { "type": ["integer", "null"], "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "CommandResult": {
+      "type": "object",
+      "required": ["cmd_id", "ok", "via", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "cmd_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ok": { "type": "boolean" },
+        "via": {
+          "enum": ["ax-invoke", "ax-value", "ax-focus", "ax-toggle", "window-msg", "send-input", "dry-run", "overlay", "wait", "denied", "canceled", "skipped"]
+        },
+        "at": { "type": "number", "minimum": 0 },
+        "roi_changed": { "type": ["boolean", "null"] },
+        "error_code": {
+          "type": ["string", "null"],
+          "enum": [
+            null,
+            "stale_target",
+            "no_target_app",
+            "off_target_window",
+            "password_field_blocked",
+            "element_disabled",
+            "background_requires_private",
+            "drive_consent_required",
+            "user_takeover",
+            "kill_switch",
+            "approval_canceled",
+            "approval_timeout",
+            "no_approval_ui",
+            "roi_unchanged_abort",
+            "bad_command",
+            "elevated_window_blocked",
+            "mode_denied",
+            "window_not_bindable",
+            "hook_failed",
+            "backend_error",
+            "assertion_failed"
+          ]
+        },
+        "message": { "type": ["string", "null"], "maxLength": 512 }
+      }
+    },
+    "CommandResults": {
+      "type": "object",
+      "required": ["batch_id", "results"],
+      "additionalProperties": false,
+      "properties": {
+        "batch_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "results": { "type": "array", "items": { "$ref": "#/$defs/CommandResult" } }
+      }
+    },
+    "InputNack": {
+      "type": "object",
+      "required": ["reason", "released_keys"],
+      "additionalProperties": false,
+      "properties": {
+        "reason": { "enum": ["kill_switch", "user_takeover", "hook_failed", "focus_changed", "send_input_truncated"] },
+        "released_keys": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "ConfirmRequest": {
+      "type": "object",
+      "required": ["confirm_id", "cmd_id", "summary", "risk_category", "expires_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "confirm_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "cmd_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "risk_category": { "enum": ["send_message", "delete", "payment", "credential", "numbered_click", "shortcut", "drive_action"] },
+        "target_app": { "type": ["string", "null"], "maxLength": 256 },
+        "target_rect": { "anyOf": [{ "$ref": "#/$defs/Rect" }, { "type": "null" }] },
+        "preview_media_seq": { "type": ["integer", "null"], "minimum": 0 },
+        "expires_ms": { "type": "integer", "minimum": 5000, "maximum": 60000, "default": 20000 }
+      }
+    },
+    "ConfirmReply": {
+      "type": "object",
+      "required": ["confirm_id", "decision"],
+      "additionalProperties": false,
+      "properties": {
+        "confirm_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "decision": { "enum": ["allow_once", "cancel", "expired", "focus_lost"] }
+      }
+    },
+    "OverlayDraw": {
+      "type": "object",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "enum": ["box", "circle", "arrow", "step", "label", "card", "erase", "clear"] },
+        "draw_id": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,24}$" },
+        "rect": { "anyOf": [{ "$ref": "#/$defs/Rect" }, { "type": "null" }] },
+        "text": { "type": ["string", "null"], "maxLength": 1000 },
+        "color": { "type": ["string", "null"], "maxLength": 32 },
+        "keep": { "type": "boolean", "default": false }
+      }
+    },
+    "OverlayEvent": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["cleared", "dismissed", "moved", "paused", "resumed"] },
+        "draw_ids": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "WorkflowStep": {
+      "type": "object",
+      "required": ["kind", "expr"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["dsl", "wait_for", "expect", "sleep_ms"] },
+        "expr": { "type": "string", "minLength": 1, "maxLength": 512 }
+      }
+    },
+    "WorkflowSet": {
+      "type": "object",
+      "required": ["name", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9-]{0,47}$" },
+        "steps": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/WorkflowStep" } }
+      }
+    },
+    "WorkflowRun": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9-]{0,47}$" },
+        "params": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "maxLength": 512 }
+        }
+      }
+    },
+    "ClockReport": {
+      "type": "object",
+      "required": ["cmd_id", "observe_ms", "transport_ms", "infer_ms", "gate_ms", "dispatch_ms", "feedback_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "cmd_id": { "type": "string" },
+        "observe_ms": { "type": "number", "minimum": 0 },
+        "transport_ms": { "type": "number", "minimum": 0 },
+        "infer_ms": { "type": "number", "minimum": 0 },
+        "gate_ms": { "type": "number", "minimum": 0 },
+        "approval_wait_ms": { "type": "number", "minimum": 0 },
+        "dispatch_ms": { "type": "number", "minimum": 0 },
+        "feedback_ms": { "type": "number", "minimum": 0 }
+      }
+    },
+    "StopTrigger": {
+      "type": "object",
+      "required": ["source"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "enum": ["double_esc", "user_takeover", "tray_button", "mcp_stop", "hook_failure"] }
+      }
+    },
+    "ErrorPayload": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    }
+  }
+}

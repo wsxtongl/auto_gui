@@ -1,0 +1,15 @@
+[package]
+name = "autogui-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+autogui-dsl = { path = "../autogui-dsl" }
+autogui-protocol = { path = "../autogui-protocol" }
+autogui-safety = { path = "../autogui-safety" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

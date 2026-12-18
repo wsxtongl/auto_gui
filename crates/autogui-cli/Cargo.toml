@@ -1,0 +1,20 @@
+[package]
+name = "autogui-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "autogui"
+path = "src/main.rs"
+
+[dependencies]
+autogui-brain = { path = "../autogui-brain" }
+autogui-core = { path = "../autogui-core" }
+autogui-mcp = { path = "../autogui-mcp" }
+autogui-protocol = { path = "../autogui-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+autogui-os-windows = { path = "../autogui-os-windows" }

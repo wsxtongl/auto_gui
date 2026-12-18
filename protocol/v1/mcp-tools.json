@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "autogui-mcp",
+  "version": "1.0.0",
+  "description": "MCP Tool Contract for Codex, Claude Code, Cursor and other external coding agents driving AutoGUI.",
+  "transport": {
+    "stdio": "autogui mcp [--mode dry-run|background|guide] [--private APP]",
+    "http": "autogui mcp --http 127.0.0.1:8766 (requires Authorization: Bearer <AUTOGUI_MCP_TOKEN>)"
+  },
+  "tools": [
+    {
+      "name": "gui_list_windows",
+      "description": "List visible, non-cloaked top-level desktop windows with process identity so the agent can select a target for Private/Background mode without taking screenshots.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "include_minimized": { "type": "boolean", "default": false }
+        }
+      }
+    },
+    {
+      "name": "gui_bind_session",
+      "description": "Bind the session to a single target app (Private mode, required for Background mode) or full screen, and switch operating mode while idle. Under Workspace Guard (behind/split), minimized target windows are restored silently without stealing focus and maximized windows are un-maximized so they never cover the user's active workspace.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mode"],
+        "properties": {
+          "mode": { "enum": ["dry-run", "background", "drive", "guide"] },
+          "capture_scope": { "enum": ["private", "screen"], "default": "private" },
+          "target_app": { "type": "string", "description": "Executable name (e.g. 'notepad.exe') or window title match." },
+          "target_pid": { "type": "integer", "minimum": 1, "description": "Explicit PID when multiple instances exist." }
+        }
+      }
+    },
+    {
+      "name": "gui_observe",
+      "description": "Capture the latest change-gated frame and optional structured Accessibility element table (#1..#N). Password fields are always masked and never read.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "include_image": { "type": "boolean", "default": true },
+          "include_ax": { "type": "boolean", "default": true },
+          "max_ax_elements": { "type": "integer", "minimum": 1, "maximum": 128, "default": 64 },
+          "force_fresh": { "type": "boolean", "default": false }
+        }
+      }
+    },
+    {
+      "name": "gui_ax_query",
+      "description": "Search Accessibility controls in the bound target app without transferring a screenshot. Returns element #N references and bounding boxes.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "role": { "type": "string", "description": "Control role filter (e.g. Button, Edit, MenuItem, TabItem)." },
+          "name_contains": { "type": "string", "description": "Case-insensitive substring match against control name." },
+          "max_results": { "type": "integer", "minimum": 1, "maximum": 64, "default": 24 }
+        }
+      }
+    },
+    {
+      "name": "gui_act",
+      "description": "Execute one or more AutoGUI DSL lines. Background mode: 'press #12', 'type #4 \"hello\"', 'focus #4', 'scroll X Y DX DY'. Drive mode (requires human Allow Drive consent): 'click X Y [left|right|middle]', 'move X Y', 'drag X1 Y1 X2 Y2 [left|right|middle] [steps]', 'stroke X1 Y1 X2 Y2 [X3 Y3 ...] [left|right|middle]', 'mousedown [X Y] [left|right|middle]', 'mouseup [left|right|middle]', 'type \"text\"', 'press KEY[+KEY]', 'keydown/keyup'. Every line passes the local Safety Gate, mode guard, takeover hooks, and optional post-click ROI pixel-diff verification.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["lines"],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": { "type": "string", "minLength": 1, "maxLength": 1200 }
+          },
+          "verify_roi": {
+            "type": "boolean",
+            "default": true,
+            "description": "Verify local pixel change around click coordinates; aborts remaining dependent lines if unchanged."
+          }
+        }
+      }
+    },
+    {
+      "name": "gui_point",
+      "description": "Resolve a natural-language UI target description to candidate coordinates via AX tree -> local OCR -> optional local VLM pointer lane (e.g. qwen3-vl:2b). Never clicks.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target"],
+        "properties": {
+          "target": { "type": "string", "minLength": 1, "maxLength": 240 },
+          "strategy": { "enum": ["auto", "ax_only", "ocr_only", "vlm"], "default": "auto" }
+        }
+      }
+    },
+    {
+      "name": "gui_annotate",
+      "description": "Draw non-intrusive visual annotations (box, arrow, step badge, label, card) on the transparent overlay. Never injects OS input.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+          "op": { "enum": ["box", "circle", "arrow", "step", "label", "card", "erase", "clear"] },
+          "draw_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,24}$" },
+          "rect": { "type": "array", "items": { "type": "integer" }, "minItems": 4, "maxItems": 4 },
+          "text": { "type": "string", "maxLength": 1000 },
+          "color": { "type": "string", "maxLength": 32 },
+          "keep": { "type": "boolean", "default": false }
+        }
+      }
+    },
+    {
+      "name": "gui_workflow",
+      "description": "Manage deterministic local workflows with Accessibility assertions (wait_for / expect) and plain-text parameters ({{name}} inside quoted strings only). Actions: list, save, run, delete. Zero LLM cost.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action"],
+        "properties": {
+          "action": { "enum": ["list", "save", "run", "delete"] },
+          "name": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9-]{0,47}$" },
+          "params": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 512 } },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "expr"],
+              "properties": {
+                "kind": { "enum": ["dsl", "wait_for", "expect", "sleep_ms"] },
+                "expr": { "type": "string", "minLength": 1, "maxLength": 512 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gui_stop",
+      "description": "Immediately abort active command batches, cancel pending approvals, and release all held keys/mouse buttons.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    }
+  ]
+}

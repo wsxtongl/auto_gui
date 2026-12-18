@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AutoGUI — 操作确认</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="approval">
+  <div class="approval-shell">
+    <div class="approval-head" data-tauri-drag-region>
+      <div class="logo" aria-hidden="true"></div>
+      <div id="appr-title" class="title">是否允许执行此操作？</div>
+      <span id="risk" class="risk-badge">操作</span>
+    </div>
+
+    <div class="approval-body">
+      <div id="summary" class="approval-summary"></div>
+      <div class="kv"><span id="lbl-target" class="k">目标窗口</span><span class="v" id="target"></span></div>
+      <div class="kv"><span id="lbl-confirm-id" class="k">确认编号</span><span class="v mono" id="confirm-id"></span></div>
+
+      <div class="preview-wrap">
+        <img id="preview" class="hidden" alt="目标区域局部截图预览" />
+        <div id="preview-missing" class="preview-missing">此目标暂无局部截图预览。</div>
+        <div id="preview-caption" class="preview-caption">局部截图预览 · 密码框已涂黑</div>
+      </div>
+
+      <div id="countdown" class="countdown">
+        <div class="countdown-head">
+          <span id="lbl-countdown">倒计时结束或本窗口失焦将自动取消</span>
+          <strong id="countdown-text">--</strong>
+        </div>
+        <div class="countdown-track"><div id="countdown-bar"></div></div>
+      </div>
+
+      <div id="lbl-rule" class="rule-note">超时或失焦一律视为<strong>取消</strong>。必须在当前聚焦窗口中手动点击允许，绝不会自动同意。</div>
+      <div id="status" class="approval-status"></div>
+    </div>
+
+    <div class="approval-actions">
+      <button id="cancel" class="btn-cancel">取消 (Esc)</button>
+      <button id="allow" class="btn-allow">允许一次</button>
+    </div>
+
+    <div id="remember-wrap" class="remember-wrap hidden">
+      <button id="allow-remember" class="btn-remember">本应用以后放行（记住规则）</button>
+      <div id="remember-desc" class="remember-desc"></div>
+    </div>
+  </div>
+  <script src="approval.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+[package]
+name = "autogui-safety"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+autogui-dsl = { path = "../autogui-dsl" }
+autogui-protocol = { path = "../autogui-protocol" }

@@ -1,0 +1,15 @@
+[package]
+name = "autogui-brain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin zero-SDK HTTP/SSE model adapters, streaming line-by-line planner and independent decider"
+
+[dependencies]
+autogui-core = { path = "../autogui-core" }
+autogui-dsl = { path = "../autogui-dsl" }
+autogui-protocol = { path = "../autogui-protocol" }
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "native-tls", "json"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = "=2.5.9"

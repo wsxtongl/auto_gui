@@ -1,0 +1,20 @@
+[package]
+name = "autogui-companion"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "AutoGUI companion shell: tray/status bar, approval preview popup and click-through overlay"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+autogui-core = { path = "../../../crates/autogui-core" }
+autogui-mcp = { path = "../../../crates/autogui-mcp" }
+autogui-protocol = { path = "../../../crates/autogui-protocol" }
+
+[target.'cfg(windows)'.dependencies]
+autogui-os-windows = { path = "../../../crates/autogui-os-windows" }
