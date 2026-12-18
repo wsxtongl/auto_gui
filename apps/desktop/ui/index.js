@@ -57,6 +57,7 @@ const I18N = {
     mcpOff: 'MCP 接口：未启动',
     tabRules: (n) => `应用规则 (${n})`,
     tabDefaults: '全局默认',
+    tabFast: '快手模型',
     tabGeneral: '通用',
     rulesHead: '按应用 / 窗口规则（自上而下优先匹配）',
     rulesTip: '审批弹窗里点「本应用以后放行」也会自动记在这里，随时可开关或删除。',
@@ -124,6 +125,27 @@ const I18N = {
     needKw: '选择「按钮名包含」时请填写关键词。',
     noBoundApp: '当前尚未绑定任何窗口，请直接手动输入程序名（如 WeChat.exe）。',
     ruleAdded: '规则已添加并立即生效。',
+    fbHead: '本地快手模型（Codex gui_fast_run 闭环）',
+    fbEnable: '启用本地多模态快手闭环',
+    fbEnableSub: '允许 Codex 将多步桌面操作交给下方快模型一口气跑完，全程受安全门保护',
+    fbFormat: '接口格式',
+    fbUrl: 'Base URL',
+    fbModel: '模型名称',
+    fbThinking: '思考模式',
+    fbEffort: '思考强度 (effort)',
+    fbKey: 'API Key（留空则读环境变量）',
+    fbKeyEnv: 'Key 环境变量名',
+    fbTurns: '单次最大轮数 (1–20)',
+    fbBudget: '思考预算 tokens（可选）',
+    fbImage: '发送窗口截图（多模态视觉）',
+    fbImageSub: '开启后支持看图操作微信/画图/网页；密码框区域始终先涂黑再发',
+    fbHeaders: '自定义请求头（可选，每行一条 Header: Value）',
+    fbSave: '保存快手配置',
+    fbTest: '测试连通',
+    fbTesting: '正在探测模型连通性…',
+    fbProbeOk: (ms, spec, preview) => `连通成功 (${Math.round(ms)} ms) · ${spec} · ${preview}`,
+    fbProbeFail: (err) => `连通失败：${err}`,
+    fbNeedModel: '请先填写模型名称（例如 deepseek-v4.1-flash）。',
   },
   en: {
     appTitle: 'AutoGUI Companion',
@@ -169,6 +191,7 @@ const I18N = {
     mcpOff: 'MCP HTTP: off',
     tabRules: (n) => `App Rules (${n})`,
     tabDefaults: 'Defaults',
+    tabFast: 'Fast Model',
     tabGeneral: 'General',
     rulesHead: 'Per-app / window rules (top-to-bottom priority)',
     rulesTip: 'Clicking "Always allow in this app" in an approval popup also saves a rule here.',
@@ -236,6 +259,27 @@ const I18N = {
     needKw: 'Please enter a button keyword for "Button name contains".',
     noBoundApp: 'No bound window yet; type an executable name directly (e.g. WeChat.exe).',
     ruleAdded: 'Rule added and applied.',
+    fbHead: 'Local Fast Model (Codex gui_fast_run loop)',
+    fbEnable: 'Enable local multimodal fast-run loop',
+    fbEnableSub: 'Lets Codex delegate multi-step GUI tasks to this fast model; all safety gates still apply',
+    fbFormat: 'API Format',
+    fbUrl: 'Base URL',
+    fbModel: 'Model name',
+    fbThinking: 'Thinking mode',
+    fbEffort: 'Thinking effort',
+    fbKey: 'API Key (blank = read env var)',
+    fbKeyEnv: 'API Key env var',
+    fbTurns: 'Max turns per run (1–20)',
+    fbBudget: 'Thinking budget tokens (optional)',
+    fbImage: 'Attach window screenshots (multimodal)',
+    fbImageSub: 'Enables visual control for WeChat/Paint/web; password fields stay masked',
+    fbHeaders: 'Extra HTTP headers (optional, one Header: Value per line)',
+    fbSave: 'Save fast model',
+    fbTest: 'Test connection',
+    fbTesting: 'Probing fast model endpoint…',
+    fbProbeOk: (ms, spec, preview) => `Connected (${Math.round(ms)} ms) · ${spec} · ${preview}`,
+    fbProbeFail: (err) => `Connection failed: ${err}`,
+    fbNeedModel: 'Please enter a model name (e.g. deepseek-v4.1-flash).',
   },
 };
 
@@ -275,6 +319,7 @@ function applyStaticLabels() {
   const ruleCount = (settingsCache?.approval_policy?.app_rules || []).length;
   setText('tab-rules', L.tabRules(ruleCount));
   setText('tab-defaults', L.tabDefaults);
+  setText('tab-fast', L.tabFast);
   setText('tab-general', L.tabGeneral);
   setText('lbl-rules-head', L.rulesHead);
   setText('lbl-rules-tip', L.rulesTip);
@@ -316,6 +361,24 @@ function applyStaticLabels() {
   setText('lbl-pref-tol', L.prefTol);
   setText('settings-save', L.saveBtn);
   setText('settings-reset', L.resetBtn);
+
+  setText('lbl-fb-head', L.fbHead);
+  setText('lbl-fb-enable', L.fbEnable);
+  setText('sub-fb-enable', L.fbEnableSub);
+  setText('lbl-fb-format', L.fbFormat);
+  setText('lbl-fb-url', L.fbUrl);
+  setText('lbl-fb-model', L.fbModel);
+  setText('lbl-fb-thinking', L.fbThinking);
+  setText('lbl-fb-effort', L.fbEffort);
+  setText('lbl-fb-key', L.fbKey);
+  setText('lbl-fb-key-env', L.fbKeyEnv);
+  setText('lbl-fb-turns', L.fbTurns);
+  setText('lbl-fb-budget', L.fbBudget);
+  setText('lbl-fb-image', L.fbImage);
+  setText('sub-fb-image', L.fbImageSub);
+  setText('lbl-fb-headers', L.fbHeaders);
+  setText('fb-save', L.fbSave);
+  setText('fb-test', L.fbTest);
 }
 
 function notice(text, isError) {
@@ -453,10 +516,61 @@ async function refresh() {
 
 function switchTab(tab) {
   activeTab = tab;
-  for (const name of ['rules', 'defaults', 'general']) {
+  for (const name of ['rules', 'defaults', 'fast', 'general']) {
     $('tab-' + name).classList.toggle('active', name === tab);
     $('panel-' + name).classList.toggle('hidden', name !== tab);
   }
+}
+
+const FB_DEFAULTS = {
+  openai: { url: 'https://api.openai.com/v1', env: 'OPENAI_API_KEY', model: 'deepseek-v4.1-flash' },
+  opencode_go: { url: 'https://opencode.ai/zen/go/v1', env: 'OPENCODE_API_KEY', model: 'deepseek-v4.1-flash' },
+  deepseek: { url: 'https://api.deepseek.com/v1', env: 'DEEPSEEK_API_KEY', model: 'deepseek-flash' },
+};
+
+function formatHeadersText(map) {
+  if (!map || typeof map !== 'object') return '';
+  return Object.entries(map).map(([k, v]) => `${k}: ${v}`).join('\n');
+}
+
+function parseHeadersText(raw) {
+  const out = {};
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const idx = line.indexOf(':');
+    if (idx <= 0) continue;
+    const k = line.slice(0, idx).trim();
+    const v = line.slice(idx + 1).trim();
+    if (k && v) out[k] = v;
+  }
+  return out;
+}
+
+function updateFastBrainHints() {
+  const fmt = $('fb-format').value || 'openai';
+  $('fb-opencode-hint').classList.toggle('hidden', fmt !== 'opencode_go');
+  const thinking = $('fb-thinking').value || 'off';
+  $('fb-effort').disabled = thinking === 'off';
+  $('fb-budget-row').classList.toggle('hidden', thinking !== 'on');
+}
+
+function readFastBrainForm() {
+  const fmt = $('fb-format').value || 'openai';
+  const def = FB_DEFAULTS[fmt] || FB_DEFAULTS.openai;
+  const budgetVal = Number($('fb-budget').value);
+  return {
+    enabled: $('fb-enabled').checked,
+    format: fmt,
+    base_url: $('fb-base-url').value.trim() || def.url,
+    model: $('fb-model').value.trim(),
+    api_key: $('fb-api-key').value.trim(),
+    key_env: $('fb-key-env').value.trim() || def.env,
+    thinking: $('fb-thinking').value || 'off',
+    thinking_effort: $('fb-effort').value || 'medium',
+    thinking_budget: Number.isFinite(budgetVal) && budgetVal > 0 ? Math.round(budgetVal) : null,
+    include_image: $('fb-image').checked,
+    max_turns: Math.min(20, Math.max(1, Number($('fb-max-turns').value) || 8)),
+    extra_headers: parseHeadersText($('fb-headers').value),
+  };
 }
 
 function renderRulesList() {
@@ -562,6 +676,21 @@ function populateSettings(view) {
   $('opt-tolerance').value = settingsCache.pointer_tolerance || 'standard';
   if (view && view.settings_file) setText('settings-path', view.settings_file);
 
+  const fb = settingsCache.fast_brain || {};
+  $('fb-enabled').checked = !!fb.enabled;
+  $('fb-format').value = fb.format || 'openai';
+  $('fb-base-url').value = fb.base_url || FB_DEFAULTS[$('fb-format').value]?.url || '';
+  $('fb-model').value = fb.model || 'deepseek-v4.1-flash';
+  $('fb-api-key').value = fb.api_key || '';
+  $('fb-key-env').value = fb.key_env || FB_DEFAULTS[$('fb-format').value]?.env || '';
+  $('fb-thinking').value = fb.thinking || 'off';
+  $('fb-effort').value = fb.thinking_effort || 'medium';
+  $('fb-budget').value = fb.thinking_budget ? String(fb.thinking_budget) : '';
+  $('fb-image').checked = fb.include_image !== false;
+  $('fb-max-turns').value = String(fb.max_turns || 8);
+  $('fb-headers').value = formatHeadersText(fb.extra_headers);
+  updateFastBrainHints();
+
   renderRulesList();
 }
 
@@ -652,9 +781,62 @@ for (const mode of ['behind', 'split', 'off']) {
 }
 
 $('toggle-settings').addEventListener('click', () => setSettingsOpen(!settingsOpen));
-for (const tab of ['rules', 'defaults', 'general']) {
+for (const tab of ['rules', 'defaults', 'fast', 'general']) {
   $('tab-' + tab).addEventListener('click', () => switchTab(tab));
 }
+
+$('fb-format').addEventListener('change', () => {
+  const fmt = $('fb-format').value || 'openai';
+  const def = FB_DEFAULTS[fmt] || FB_DEFAULTS.openai;
+  const knownUrls = Object.values(FB_DEFAULTS).map((d) => d.url);
+  const knownEnvs = Object.values(FB_DEFAULTS).map((d) => d.env);
+  const curUrl = $('fb-base-url').value.trim();
+  const curEnv = $('fb-key-env').value.trim();
+  if (!curUrl || knownUrls.includes(curUrl)) $('fb-base-url').value = def.url;
+  if (!curEnv || knownEnvs.includes(curEnv)) $('fb-key-env').value = def.env;
+  if (!$('fb-model').value.trim()) $('fb-model').value = def.model;
+  updateFastBrainHints();
+});
+
+$('fb-thinking').addEventListener('change', updateFastBrainHints);
+
+$('fb-save').addEventListener('click', async () => {
+  if (!settingsCache) return;
+  const fb = readFastBrainForm();
+  if (fb.enabled && !fb.model) {
+    notice(t().fbNeedModel, true);
+    return;
+  }
+  settingsCache.fast_brain = fb;
+  await persistSettings(t().savedMsg);
+});
+
+$('fb-test').addEventListener('click', async () => {
+  const fb = readFastBrainForm();
+  if (!fb.model) {
+    notice(t().fbNeedModel, true);
+    return;
+  }
+  const box = $('fb-probe-result');
+  box.textContent = t().fbTesting;
+  box.className = 'rule-note';
+  $('fb-test').disabled = true;
+  try {
+    const res = await invoke('companion_test_fast_brain', { config: fb });
+    if (res && res.ok) {
+      box.textContent = t().fbProbeOk(res.latency_ms, res.spec, res.reply_preview);
+      notice(box.textContent, false);
+    } else {
+      box.textContent = t().fbProbeFail((res && res.error) || 'unknown');
+      notice(box.textContent, true);
+    }
+  } catch (e) {
+    box.textContent = t().fbProbeFail(String(e));
+    notice(box.textContent, true);
+  } finally {
+    $('fb-test').disabled = false;
+  }
+});
 
 $('btn-new-rule').addEventListener('click', () => {
   const form = $('rule-form');

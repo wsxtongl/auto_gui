@@ -14,7 +14,9 @@ use autogui_brain::{
     ProviderConfig, ProviderSpec, RunConfig, StructuredDecider,
 };
 use autogui_core::{ApprovalHub, FakeBackend, Session, SessionConfig};
-use autogui_protocol::{CaptureScope, Decision, Mode, Platform, SessionBind};
+use autogui_protocol::{
+    CaptureScope, Decision, FastBrainConfig, FastBrainFormat, Mode, Platform, SessionBind, ThinkingEffort, ThinkingMode,
+};
 use serde_json::Value;
 
 struct CapturedHttp {
@@ -385,4 +387,102 @@ fn fake_demo_dry_run_needs_no_key_and_injects_nothing() {
     assert_eq!(out.commands.len(), 2);
     assert!(out.commands.iter().all(|c| c.result.ok));
     assert_eq!(out.done_summary.as_deref(), Some("Demo run complete"));
+}
+
+#[test]
+fn opencode_go_sends_required_headers_thinking_toggle_and_skips_reasoning_deltas() {
+    let chunks = vec![
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"internal thought should not run\\n\"}}]}\n\n".into(),
+        "data: {\"choices\":[{\"delta\":{\"content\":\"press #3\\n\"}}]}\n\n".into(),
+        "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"Fast ok\\\"\\n\"}}]}\n\n".into(),
+        "data: [DONE]\n\n".into(),
+    ];
+    let (base, captured) = spawn_mock_server("200 OK", "text/event-stream", "", chunks);
+
+    let mut fb = FastBrainConfig {
+        enabled: true,
+        format: FastBrainFormat::OpencodeGo,
+        base_url: format!("{base}/v1"),
+        model: "deepseek-v4.1-flash".into(),
+        api_key: "oc-go-secret-key".into(),
+        thinking: ThinkingMode::On,
+        thinking_effort: ThinkingEffort::High,
+        thinking_budget: Some(1024),
+        ..FastBrainConfig::default()
+    };
+    fb.extra_headers.insert("X-Custom-Trace".into(), "autogui-go".into());
+    let mut cfg = ProviderConfig::from_fast_brain(&fb, None, None).unwrap();
+    cfg.session_id = Some("sess-stable-42".into());
+
+    let provider = create_provider(cfg).unwrap();
+    let mut events = Vec::new();
+    provider
+        .stream_plan(&sample_plan_request(), &mut |ev| {
+            events.push(ev);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+
+    assert_eq!(events, vec![PlanEvent::DslLine("press #3".into()), PlanEvent::Done("Fast ok".into())]);
+    let cap = captured.lock().unwrap().take().unwrap();
+    assert!(cap.request_line.starts_with("POST /v1/chat/completions "));
+    let lower_headers = cap.headers.to_ascii_lowercase();
+    assert!(lower_headers.contains("authorization: bearer oc-go-secret-key"), "headers={}", cap.headers);
+    assert!(lower_headers.contains("x-opencode-session: sess-stable-42"), "headers={}", cap.headers);
+    assert!(lower_headers.contains("x-opencode-client: cli"), "headers={}", cap.headers);
+    assert!(lower_headers.contains("x-opencode-request: sess-stable-42-req-1"), "headers={}", cap.headers);
+    assert!(lower_headers.contains("user-agent: opencode/1.0"), "headers={}", cap.headers);
+    assert!(lower_headers.contains("x-custom-trace: autogui-go"), "headers={}", cap.headers);
+
+    let body: Value = serde_json::from_str(&cap.body).unwrap();
+    assert_eq!(body["model"], "deepseek-v4.1-flash");
+    assert_eq!(body["thinking"]["type"], "enabled");
+    assert_eq!(body["thinking"]["budget_tokens"], 1024);
+    assert_eq!(body["reasoning_effort"], "high");
+    assert!(body.get("temperature").is_none(), "temperature should be omitted when thinking is enabled");
+}
+
+#[test]
+fn openai_standard_format_respects_thinking_off_and_auto() {
+    let chunks_off = vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"off\\\"\\n\"}}]}\n\n".into(),
+        "data: [DONE]\n\n".into(),
+    ];
+    let (base_off, cap_off) = spawn_mock_server("200 OK", "text/event-stream", "", chunks_off);
+    let fb_off = FastBrainConfig {
+        enabled: true,
+        format: FastBrainFormat::Openai,
+        base_url: format!("{base_off}/v1"),
+        model: "deepseek-v4.1-flash".into(),
+        api_key: "sk-test-off".into(),
+        thinking: ThinkingMode::Off,
+        thinking_effort: ThinkingEffort::High,
+        ..FastBrainConfig::default()
+    };
+    let p_off = create_provider(ProviderConfig::from_fast_brain(&fb_off, None, None).unwrap()).unwrap();
+    p_off.stream_plan(&sample_plan_request(), &mut |_| ControlFlow::Continue(())).unwrap();
+    let body_off: Value = serde_json::from_str(&cap_off.lock().unwrap().take().unwrap().body).unwrap();
+    assert_eq!(body_off["thinking"]["type"], "disabled");
+    assert!(body_off.get("reasoning_effort").is_none());
+
+    let chunks_auto = vec![
+        "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"auto\\\"\\n\"}}]}\n\n".into(),
+        "data: [DONE]\n\n".into(),
+    ];
+    let (base_auto, cap_auto) = spawn_mock_server("200 OK", "text/event-stream", "", chunks_auto);
+    let fb_auto = FastBrainConfig {
+        enabled: true,
+        format: FastBrainFormat::Openai,
+        base_url: format!("{base_auto}/v1"),
+        model: "gpt-4.1-mini".into(),
+        api_key: "sk-test-auto".into(),
+        thinking: ThinkingMode::Auto,
+        thinking_effort: ThinkingEffort::Low,
+        ..FastBrainConfig::default()
+    };
+    let p_auto = create_provider(ProviderConfig::from_fast_brain(&fb_auto, None, None).unwrap()).unwrap();
+    p_auto.stream_plan(&sample_plan_request(), &mut |_| ControlFlow::Continue(())).unwrap();
+    let body_auto: Value = serde_json::from_str(&cap_auto.lock().unwrap().take().unwrap().body).unwrap();
+    assert!(body_auto.get("thinking").is_none(), "auto on standard openai should omit thinking field: {body_auto}");
+    assert_eq!(body_auto["reasoning_effort"], "low");
 }

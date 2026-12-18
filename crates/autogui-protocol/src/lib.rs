@@ -1,5 +1,7 @@
 //! AutoGUI wire protocol types (aligned with `protocol/v1/schema.json`).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -872,6 +874,199 @@ impl FrameHeader {
         let ts = f64::from_be_bytes(bytes[1..9].try_into().expect("8 bytes"));
         let seq = u32::from_be_bytes(bytes[9..13].try_into().expect("4 bytes"));
         Ok(Self { kind, ts, seq })
+    }
+}
+
+/// Wire format preset for the optional local fast-executor brain (`gui_fast_run`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FastBrainFormat {
+    /// Standard OpenAI `/chat/completions` format (official OpenAI or any compatible gateway).
+    #[default]
+    Openai,
+    /// OpenCode Go subscription endpoint (`https://opencode.ai/zen/go/v1`) with required routing headers.
+    OpencodeGo,
+    /// DeepSeek official OpenAI-compatible endpoint (`https://api.deepseek.com/v1`).
+    Deepseek,
+}
+
+impl FastBrainFormat {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::OpencodeGo => "opencode_go",
+            Self::Deepseek => "deepseek",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "openai" | "openai-compatible" | "custom" => Some(Self::Openai),
+            "opencode_go" | "opencode-go" | "opencode" => Some(Self::OpencodeGo),
+            "deepseek" => Some(Self::Deepseek),
+            _ => None,
+        }
+    }
+
+    pub fn default_base_url(&self) -> &'static str {
+        match self {
+            Self::Openai => "https://api.openai.com/v1",
+            Self::OpencodeGo => "https://opencode.ai/zen/go/v1",
+            Self::Deepseek => "https://api.deepseek.com/v1",
+        }
+    }
+
+    pub fn default_key_env(&self) -> &'static str {
+        match self {
+            Self::Openai => "OPENAI_API_KEY",
+            Self::OpencodeGo => "OPENCODE_API_KEY",
+            Self::Deepseek => "DEEPSEEK_API_KEY",
+        }
+    }
+
+    pub fn default_model(&self) -> &'static str {
+        match self {
+            Self::Openai => "deepseek-v4.1-flash",
+            Self::OpencodeGo => "deepseek-v4.1-flash",
+            Self::Deepseek => "deepseek-flash",
+        }
+    }
+}
+
+/// Thinking / chain-of-thought control for multimodal fast models (e.g. DeepSeek-V4.1-Flash).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingMode {
+    /// Explicitly send `thinking: { type: "disabled" }` for lowest latency.
+    #[default]
+    Off,
+    /// Explicitly send `thinking: { type: "enabled" }` (with optional token budget).
+    On,
+    /// Omit explicit `thinking` field (let upstream default apply; safest for strict OpenAI models).
+    Auto,
+}
+
+impl ThinkingMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "disabled" | "false" | "0" => Some(Self::Off),
+            "on" | "enabled" | "true" | "1" => Some(Self::On),
+            "auto" | "default" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+}
+
+/// Thinking / reasoning effort level (`reasoning_effort` in OpenAI / DeepSeek / OpenCode Go).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingEffort {
+    /// Omit explicit `reasoning_effort` (let upstream default apply).
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+    Max,
+}
+
+impl ThinkingEffort {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "default" | "" => Some(Self::Auto),
+            "low" | "minimal" => Some(Self::Low),
+            "medium" | "med" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "max" | "xhigh" | "ultra" => Some(Self::Max),
+            _ => None,
+        }
+    }
+}
+
+/// Local human-only configuration for the multimodal fast-executor brain (`gui_fast_run`).
+/// Never writable by MCP clients and never echoed with secrets back to MCP or logs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FastBrainConfig {
+    pub enabled: bool,
+    pub format: FastBrainFormat,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: String,
+    pub key_env: String,
+    pub thinking: ThinkingMode,
+    pub thinking_effort: ThinkingEffort,
+    pub thinking_budget: Option<u32>,
+    pub include_image: bool,
+    pub max_turns: u32,
+    pub extra_headers: BTreeMap<String, String>,
+}
+
+impl Default for FastBrainConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            format: FastBrainFormat::Openai,
+            base_url: FastBrainFormat::Openai.default_base_url().to_string(),
+            model: "deepseek-v4.1-flash".to_string(),
+            api_key: String::new(),
+            key_env: FastBrainFormat::Openai.default_key_env().to_string(),
+            thinking: ThinkingMode::Off,
+            thinking_effort: ThinkingEffort::Medium,
+            thinking_budget: None,
+            include_image: true,
+            max_turns: 8,
+            extra_headers: BTreeMap::new(),
+        }
+    }
+}
+
+impl FastBrainConfig {
+    pub fn normalized(mut self) -> Self {
+        self.base_url = self.base_url.trim().trim_end_matches('/').to_string();
+        if self.base_url.is_empty() {
+            self.base_url = self.format.default_base_url().to_string();
+        }
+        self.model = self.model.trim().chars().filter(|c| !c.is_control()).collect();
+        self.api_key = self.api_key.trim().chars().filter(|c| !c.is_control()).collect();
+        self.key_env = self.key_env.trim().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        if self.key_env.is_empty() {
+            self.key_env = self.format.default_key_env().to_string();
+        }
+        self.thinking_budget = self.thinking_budget.filter(|&b| b > 0).map(|b| b.clamp(64, 32_768));
+        self.max_turns = self.max_turns.clamp(1, 20);
+        let mut clean_headers = BTreeMap::new();
+        for (k, v) in self.extra_headers {
+            let name: String = k
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                .collect();
+            let val: String = v.trim().chars().filter(|c| !c.is_control()).collect();
+            if !name.is_empty() && !val.is_empty() && clean_headers.len() < 16 {
+                clean_headers.insert(name, val);
+            }
+        }
+        self.extra_headers = clean_headers;
+        self
     }
 }
 

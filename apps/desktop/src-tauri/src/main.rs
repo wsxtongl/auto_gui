@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use autogui_brain::{probe_fast_brain, FastBrainProbe};
 use autogui_core::overlay::DEFAULT_NUMBERED_TTL_MS;
 use autogui_core::{
     base64_encode, ActivityEntry, ApprovalHub, ClockRecorder, NumberBadge, OsBackend, OverlayItem, PendingConfirm,
@@ -23,8 +24,8 @@ use autogui_mcp::{
     serve_http_listener, write_companion_info, CompanionEndpoint, Server,
 };
 use autogui_protocol::{
-    now_ms, AppRule, ApprovalPolicy, CaptureScope, Decision, Mode, PointerTolerance, RuleMatcher, SessionBind,
-    SessionState, StopSource, WorkspaceGuard,
+    now_ms, AppRule, ApprovalPolicy, CaptureScope, Decision, FastBrainConfig, Mode, PointerTolerance, RuleMatcher,
+    SessionBind, SessionState, StopSource, WorkspaceGuard,
 };
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -56,6 +57,7 @@ struct CompanionSettings {
     pub workspace_guard: WorkspaceGuard,
     pub approval_timeout_ms: u32,
     pub pointer_tolerance: PointerTolerance,
+    pub fast_brain: FastBrainConfig,
 }
 
 impl Default for CompanionSettings {
@@ -66,6 +68,7 @@ impl Default for CompanionSettings {
             workspace_guard: WorkspaceGuard::Behind,
             approval_timeout_ms: 20_000,
             pointer_tolerance: PointerTolerance::Standard,
+            fast_brain: FastBrainConfig::default(),
         }
     }
 }
@@ -83,6 +86,7 @@ impl CompanionSettings {
         self.language = normalize_lang(&self.language);
         self.approval_policy = self.approval_policy.normalized();
         self.approval_timeout_ms = self.approval_timeout_ms.clamp(3_000, 60_000);
+        self.fast_brain = self.fast_brain.normalized();
         self
     }
 
@@ -140,6 +144,7 @@ struct TrayItems {
 
 struct Inner {
     session: Arc<Mutex<Session>>,
+    fast_brain: Arc<Mutex<FastBrainConfig>>,
     hub: Arc<ApprovalHub>,
     active: Option<ActiveApproval>,
     approval_creating: bool,
@@ -409,6 +414,16 @@ async fn companion_reset_settings(window: WebviewWindow, app: AppHandle) -> Resu
         return Err("only the main companion window may reset settings".into());
     }
     apply_settings_now(&app, CompanionSettings::default(), "reset")
+}
+
+/// Probe the configured fast multimodal brain connectivity without logging secrets.
+#[tauri::command]
+async fn companion_test_fast_brain(window: WebviewWindow, config: FastBrainConfig) -> Result<FastBrainProbe, String> {
+    if window.label() != "main" {
+        return Err("only the main companion window may test fast model connectivity".into());
+    }
+    let clean = config.normalized();
+    on_mta(move || probe_fast_brain(&clean))
 }
 
 /// Called by the approval page once its JS is running. Returns any pending confirmation so
@@ -1111,12 +1126,13 @@ fn apply_settings_now(
 ) -> Result<SettingsView, String> {
     let clean = settings.normalized();
     let state = app.state::<Companion>();
-    let (session, settings_file) = {
+    let (session, fast_brain_handle, settings_file) = {
         let mut inner = state.lock();
         inner.settings = clean.clone();
         inner.workspace_guard = clean.workspace_guard;
-        (inner.session.clone(), inner.settings_file.clone())
+        (inner.session.clone(), inner.fast_brain.clone(), inner.settings_file.clone())
     };
+    *fast_brain_handle.lock().unwrap_or_else(|e| e.into_inner()) = clean.fast_brain.clone();
     let applied_settings = clean.clone();
     on_mta(move || {
         let mut s = session.lock().unwrap_or_else(|e| e.into_inner());
@@ -1317,7 +1333,12 @@ fn build_session(
     Ok((session, notes))
 }
 
-fn start_mcp_server(app: &AppHandle, session: Arc<Mutex<Session>>, companion_file: PathBuf) -> Option<String> {
+fn start_mcp_server(
+    app: &AppHandle,
+    session: Arc<Mutex<Session>>,
+    fast_brain: Arc<Mutex<FastBrainConfig>>,
+    companion_file: PathBuf,
+) -> Option<String> {
     let explicit_token = std::env::var("AUTOGUI_MCP_TOKEN")
         .ok()
         .map(|t| t.trim().to_string())
@@ -1355,7 +1376,7 @@ fn start_mcp_server(app: &AppHandle, session: Arc<Mutex<Session>>, companion_fil
         log(&app.state::<Companion>(), "companion-file-error", &e);
     }
 
-    let mut server = Server::from_shared(session);
+    let mut server = Server::with_fast_brain(session, fast_brain);
     let app_for_thread = app.clone();
     std::thread::spawn(move || {
         #[cfg(windows)]
@@ -1387,6 +1408,7 @@ fn main() {
             companion_get_settings,
             companion_save_settings,
             companion_reset_settings,
+            companion_test_fast_brain,
             approval_client_ready,
             approval_ready,
             approval_decide,
@@ -1425,8 +1447,10 @@ fn main() {
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(default_companion_file);
+            let fast_brain = Arc::new(Mutex::new(settings.fast_brain.clone()));
             app.manage(Companion(Mutex::new(Inner {
                 session: session.clone(),
+                fast_brain: fast_brain.clone(),
                 hub: hub.clone(),
                 active: None,
                 approval_creating: false,
@@ -1452,7 +1476,7 @@ fn main() {
                     log(&state, "bind", n);
                 }
             }
-            let mcp = start_mcp_server(app.handle(), session.clone(), companion_file);
+            let mcp = start_mcp_server(app.handle(), session.clone(), fast_brain, companion_file);
             if let Some(addr) = mcp {
                 app.state::<Companion>().lock().mcp_addr = Some(addr);
             }

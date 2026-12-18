@@ -394,6 +394,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   color: var(--muted);
 }
 .form-row input[type="text"],
+.form-row input[type="password"],
+.form-row input[type="number"],
+.form-row textarea,
 .form-row select {
   width: 100%;
   background: #0a1020;
@@ -405,6 +408,12 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   font-size: 12px;
   user-select: text;
   -webkit-user-select: text;
+}
+.form-row textarea {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
 }
 .form-grid-2 {
   display: grid;

@@ -13,7 +13,10 @@ pub mod sse;
 
 pub use decider::{create_decider, DecideAnswer, DecideQuestion, Decider, LocalDecider, StructuredDecider};
 pub use planner::{BrainRunner, ExecutedStep, RunConfig, RunOutcome};
-pub use provider::{config_from_spec, create_provider, BrainError, FakeProvider, PlanRequest, Provider, StreamStats};
+pub use provider::{
+    config_from_spec, create_provider, probe_fast_brain, BrainError, FakeProvider, FastBrainProbe, PlanRequest,
+    Provider, StreamStats,
+};
 pub use spec::{
     is_loopback_url, provider_env_status, scrub_secrets, validate_base_url, DeciderSpec, ProviderConfig, ProviderSpec,
     Vendor,

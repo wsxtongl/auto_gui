@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(lines.len(), 3, "notification produces no stdout line, 3 requests produce 3 responses");
         assert_eq!(lines[0]["id"], 1);
         assert_eq!(lines[1]["id"], 2);
-        assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 9);
+        assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), crate::server::IMPLEMENTED_TOOLS.len());
         assert_eq!(lines[2]["id"], 3);
         assert_eq!(lines[2]["result"]["isError"], false);
 

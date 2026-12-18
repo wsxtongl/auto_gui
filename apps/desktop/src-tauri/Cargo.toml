@@ -12,6 +12,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+autogui-brain = { path = "../../../crates/autogui-brain" }
 autogui-core = { path = "../../../crates/autogui-core" }
 autogui-mcp = { path = "../../../crates/autogui-mcp" }
 autogui-protocol = { path = "../../../crates/autogui-protocol" }

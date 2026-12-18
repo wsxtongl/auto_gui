@@ -94,6 +94,7 @@
       <div class="tab-bar" role="tablist">
         <button id="tab-rules" class="tab-btn active" data-tab="rules">应用规则 (0)</button>
         <button id="tab-defaults" class="tab-btn" data-tab="defaults">全局默认</button>
+        <button id="tab-fast" class="tab-btn" data-tab="fast">快手模型</button>
         <button id="tab-general" class="tab-btn" data-tab="general">通用</button>
       </div>
 
@@ -112,7 +113,7 @@
             <div class="form-row">
               <label id="lbl-f-app" for="rule-app">目标程序</label>
               <div class="input-with-btn">
-                <input id="rule-app" type="text" placeholder="WeChat.exe / msedge.exe / *" />
+                <input id="rule-app" type="text" placeholder="Weixin.exe / WeChat.exe / msedge.exe / *" />
                 <button id="rule-fill-current" type="button" class="btn-mini" title="填入当前已绑定的程序名">当前</button>
               </div>
             </div>
@@ -212,7 +213,91 @@
         </div>
       </div>
 
-      <!-- Tab 3: General -->
+      <!-- Tab 3: Fast Multimodal Model (gui_fast_run) -->
+      <div id="panel-fast" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-title"><span id="lbl-fb-head">本地快手模型（Codex gui_fast_run 闭环）</span></div>
+          <label class="check-item" style="margin-bottom:8px">
+            <input type="checkbox" id="fb-enabled" />
+            <span><strong id="lbl-fb-enable">启用本地多模态快手闭环</strong><small id="sub-fb-enable">允许 Codex 将多步桌面操作交给下方快模型一口气跑完，全程受安全门保护</small></span>
+          </label>
+          <div class="form-row">
+            <label id="lbl-fb-format" for="fb-format">接口格式</label>
+            <select id="fb-format">
+              <option value="openai">OpenAI 标准格式（官方 / 任意兼容中转）</option>
+              <option value="opencode_go">OpenCode Go 套餐订阅（自动附带订阅路由头）</option>
+              <option value="deepseek">DeepSeek 官方格式</option>
+            </select>
+          </div>
+          <div id="fb-opencode-hint" class="rule-note hidden" style="margin-top:6px">
+            OpenCode Go 模式将自动附加 <code>x-opencode-session</code>、<code>x-opencode-client</code>、<code>x-opencode-request</code> 与 <code>User-Agent: opencode/1.0</code> 请求头；可在下方自定义头里覆盖或追加。
+          </div>
+          <div class="form-row" style="margin-top:7px">
+            <label id="lbl-fb-url" for="fb-base-url">Base URL</label>
+            <input id="fb-base-url" type="text" placeholder="https://api.openai.com/v1 或 https://opencode.ai/zen/go/v1" />
+          </div>
+          <div class="form-row" style="margin-top:7px">
+            <label id="lbl-fb-model" for="fb-model">模型名称</label>
+            <input id="fb-model" type="text" placeholder="deepseek-v4.1-flash" />
+          </div>
+          <div class="form-grid-2" style="margin-top:7px">
+            <div class="form-row">
+              <label id="lbl-fb-thinking" for="fb-thinking">思考模式</label>
+              <select id="fb-thinking">
+                <option value="off">关闭思考（极速推荐）</option>
+                <option value="on">开启思考（复杂界面）</option>
+                <option value="auto">自动（标准 OpenAI）</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label id="lbl-fb-effort" for="fb-effort">思考强度 (reasoning_effort)</label>
+              <select id="fb-effort">
+                <option value="auto">默认 (Auto)</option>
+                <option value="low">低 (Low · 更快)</option>
+                <option value="medium">中 (Medium · 平衡)</option>
+                <option value="high">高 (High · 深度)</option>
+                <option value="max">极限 (Max)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-grid-2" style="margin-top:7px">
+            <div class="form-row">
+              <label id="lbl-fb-key" for="fb-api-key">API Key（留空则读环境变量）</label>
+              <input id="fb-api-key" type="password" autocomplete="off" placeholder="sk-... / oc-..." />
+            </div>
+            <div class="form-row">
+              <label id="lbl-fb-key-env" for="fb-key-env">Key 环境变量名</label>
+              <input id="fb-key-env" type="text" placeholder="OPENAI_API_KEY / OPENCODE_API_KEY" />
+            </div>
+          </div>
+          <div class="form-grid-2" style="margin-top:7px">
+            <div class="form-row">
+              <label id="lbl-fb-turns" for="fb-max-turns">单次最大轮数 (1–20)</label>
+              <input id="fb-max-turns" type="number" min="1" max="20" step="1" value="8" />
+            </div>
+            <div class="form-row" id="fb-budget-row">
+              <label id="lbl-fb-budget" for="fb-budget">思考预算 tokens（可选）</label>
+              <input id="fb-budget" type="number" min="64" max="32768" step="64" placeholder="留空不限" />
+            </div>
+          </div>
+          <label class="check-item" style="margin-top:7px">
+            <input type="checkbox" id="fb-image" checked />
+            <span><strong id="lbl-fb-image">发送窗口截图（多模态视觉）</strong><small id="sub-fb-image">开启后支持看图操作微信/画图/网页；密码框区域始终先涂黑再发</small></span>
+          </label>
+          <div class="form-row" style="margin-top:7px">
+            <label id="lbl-fb-headers" for="fb-headers">自定义请求头（可选，每行一条 Header: Value）</label>
+            <textarea id="fb-headers" rows="2" placeholder="User-Agent: opencode/1.0&#10;X-Custom-Header: value"></textarea>
+          </div>
+        </div>
+
+        <div class="settings-actions">
+          <button id="fb-save" class="btn-primary">保存快手配置</button>
+          <button id="fb-test" class="btn-ghost">测试连通</button>
+        </div>
+        <div id="fb-probe-result" class="rule-note hidden"></div>
+      </div>
+
+      <!-- Tab 4: General -->
       <div id="panel-general" class="tab-panel hidden">
         <div class="card">
           <div class="card-title"><span id="lbl-prefs">工作区与交互偏好</span></div>

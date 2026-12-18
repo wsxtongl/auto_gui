@@ -1,21 +1,31 @@
 //! Zero-SDK thin HTTP/SSE/NDJSON model adapters for OpenAI, Anthropic, Gemini, OpenRouter,
 //! DeepSeek, Ollama, LM Studio, OpenAI-compatible gateways and deterministic FakeProvider.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::BufReader;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use autogui_core::base64_encode;
-use autogui_protocol::{AxElement, Mode, Platform};
+use autogui_protocol::{AxElement, FastBrainConfig, Mode, Platform, ThinkingEffort, ThinkingMode};
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::spec::{scrub_secrets, ProviderConfig, ProviderSpec, Vendor};
 use crate::sse::{LineAssembler, NdjsonReader, PlanEvent, SseEvent, SseReader};
+
+static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_session_id() -> String {
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let seq = SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("autogui-sess-{ts}-{seq}")
+}
 
 /// Error returned by a provider or decider call (all API keys scrubbed).
 #[derive(Debug, Clone)]
@@ -83,6 +93,9 @@ impl PlanRequest {
                press KEY[+KEY]             (key or shortcut)\n\
                type \"text\"                 (drive mode only)\n\
                click X Y [left|right]      (drive mode only)\n\
+               drag X1 Y1 X2 Y2 [btn] [steps] (drive mode only)\n\
+               stroke X1 Y1 X2 Y2 ... [btn]   (drive mode only, freehand path)\n\
+               mousedown [X Y] [btn] / mouseup [btn] (drive mode only)\n\
                wait MS                     (pause)\n\
                point \"description\"         (locate an unlabeled control via OCR/VLM without clicking)\n\
                say \"short reply\"           (inform the user)\n\
@@ -165,7 +178,19 @@ pub fn create_provider(cfg: ProviderConfig) -> Result<Box<dyn Provider>, BrainEr
     let client = build_http_client(cfg.timeout_ms)?;
     let spec_str = cfg.spec.to_string();
     match cfg.spec.vendor {
-        Vendor::OpenAi | Vendor::OpenRouter | Vendor::DeepSeek | Vendor::LmStudio | Vendor::OpenAiCompatible => {
+        Vendor::OpenAi
+        | Vendor::OpenRouter
+        | Vendor::DeepSeek
+        | Vendor::OpenCodeGo
+        | Vendor::LmStudio
+        | Vendor::OpenAiCompatible => {
+            let session_id = cfg
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(next_session_id);
             Ok(Box::new(OpenAiCompatProvider {
                 spec: spec_str,
                 vendor: cfg.spec.vendor,
@@ -173,6 +198,12 @@ pub fn create_provider(cfg: ProviderConfig) -> Result<Box<dyn Provider>, BrainEr
                 base_url,
                 api_key,
                 client,
+                thinking: cfg.thinking,
+                thinking_effort: cfg.thinking_effort,
+                thinking_budget: cfg.thinking_budget,
+                session_id,
+                req_seq: AtomicU64::new(1),
+                extra_headers: cfg.extra_headers,
             }))
         }
         Vendor::Anthropic => Ok(Box::new(AnthropicProvider {
@@ -263,7 +294,7 @@ fn flush_tail(
 }
 
 // ---------------------------------------------------------------------------
-// 1. OpenAI-compatible SSE adapter (OpenAI, OpenRouter, DeepSeek, LM Studio, Custom)
+// 1. OpenAI-compatible SSE adapter (OpenAI, OpenRouter, DeepSeek, OpenCode Go, LM Studio, Custom)
 // ---------------------------------------------------------------------------
 
 struct OpenAiCompatProvider {
@@ -273,6 +304,12 @@ struct OpenAiCompatProvider {
     base_url: String,
     api_key: Option<String>,
     client: Client,
+    thinking: ThinkingMode,
+    thinking_effort: ThinkingEffort,
+    thinking_budget: Option<u32>,
+    session_id: String,
+    req_seq: AtomicU64,
+    extra_headers: BTreeMap<String, String>,
 }
 
 impl OpenAiCompatProvider {
@@ -294,13 +331,74 @@ impl OpenAiCompatProvider {
         ])
     }
 
+    fn apply_thinking(&self, body: &mut Value) {
+        match self.thinking {
+            ThinkingMode::Off => {
+                body["thinking"] = json!({ "type": "disabled" });
+            }
+            ThinkingMode::On => {
+                let mut obj = json!({ "type": "enabled" });
+                if let Some(budget) = self.thinking_budget {
+                    obj["budget_tokens"] = json!(budget);
+                }
+                body["thinking"] = obj;
+                if self.thinking_effort != ThinkingEffort::Auto {
+                    body["reasoning_effort"] = json!(self.thinking_effort.as_str());
+                }
+                // Reasoning/thinking models often reject or ignore `temperature`.
+                if let Some(map) = body.as_object_mut() {
+                    map.remove("temperature");
+                }
+            }
+            ThinkingMode::Auto => {
+                if self.thinking_effort != ThinkingEffort::Auto {
+                    body["reasoning_effort"] = json!(self.thinking_effort.as_str());
+                    if let Some(map) = body.as_object_mut() {
+                        map.remove("temperature");
+                    }
+                } else if self.vendor == Vendor::DeepSeek {
+                    // Keep DeepSeek thinking disabled by default for low-latency streaming actions.
+                    body["thinking"] = json!({ "type": "disabled" });
+                }
+            }
+        }
+    }
+
+    fn has_custom_header(&self, target: &str) -> bool {
+        self.extra_headers.keys().any(|k| k.eq_ignore_ascii_case(target))
+    }
+
     fn send(&self, body: &Value) -> Result<reqwest::blocking::Response, BrainError> {
         let mut req = self.client.post(self.endpoint()).header("Content-Type", "application/json");
         if let Some(k) = &self.api_key {
             req = req.bearer_auth(k);
         }
-        if self.vendor == Vendor::OpenRouter {
+        if self.vendor == Vendor::OpenRouter && !self.has_custom_header("X-Title") {
             req = req.header("X-Title", "AutoGUI");
+        }
+        if self.vendor == Vendor::OpenCodeGo {
+            if !self.has_custom_header("x-opencode-session") {
+                req = req.header("x-opencode-session", &self.session_id);
+            }
+            if !self.has_custom_header("x-opencode-client") {
+                req = req.header("x-opencode-client", "cli");
+            }
+            if !self.has_custom_header("x-opencode-request") {
+                let seq = self.req_seq.fetch_add(1, Ordering::Relaxed);
+                req = req.header("x-opencode-request", format!("{}-req-{seq}", self.session_id));
+            }
+            if !self.has_custom_header("User-Agent") {
+                req = req.header("User-Agent", "opencode/1.0");
+            }
+        }
+        for (k, v) in &self.extra_headers {
+            let lower = k.to_ascii_lowercase();
+            if matches!(lower.as_str(), "authorization" | "host" | "content-length" | "content-type") {
+                continue;
+            }
+            if !k.is_empty() && !v.is_empty() && !k.chars().any(|c| c.is_control()) && !v.chars().any(|c| c.is_control()) {
+                req = req.header(k.as_str(), v.as_str());
+            }
         }
         let resp = req
             .json(body)
@@ -330,10 +428,7 @@ impl Provider for OpenAiCompatProvider {
             "temperature": 0.1,
             "messages": self.build_messages(&req.system_prompt(), &req.user_prompt(), req.frame_jpeg.as_deref()),
         });
-        if self.vendor == Vendor::DeepSeek {
-            // Keep thinking disabled for low-latency streaming computer-use actions.
-            body["thinking"] = json!({ "type": "disabled" });
-        }
+        self.apply_thinking(&mut body);
         let resp = self.send(&body)?;
         let mut sse = SseReader::new(BufReader::new(resp));
         let mut asm = LineAssembler::new();
@@ -375,9 +470,7 @@ impl Provider for OpenAiCompatProvider {
             "response_format": { "type": "json_object" },
             "messages": self.build_messages(system, user, image_jpeg),
         });
-        if self.vendor == Vendor::DeepSeek {
-            body["thinking"] = json!({ "type": "disabled" });
-        }
+        self.apply_thinking(&mut body);
         let resp = self.send(&body)?;
         let val: Value = resp
             .json()
@@ -864,4 +957,91 @@ impl Provider for FakeProvider {
 pub fn config_from_spec(raw: &str) -> Result<ProviderConfig, BrainError> {
     let spec = ProviderSpec::parse(raw).map_err(BrainError::new)?;
     Ok(ProviderConfig::new(spec))
+}
+
+/// Result of a live fast-brain connectivity probe from the Companion settings UI.
+#[derive(Debug, Clone, Serialize)]
+pub struct FastBrainProbe {
+    pub ok: bool,
+    pub latency_ms: f64,
+    pub spec: String,
+    pub thinking: String,
+    pub reply_preview: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Probe the configured fast brain with a tiny minimal request (never logs or echoes the API key).
+pub fn probe_fast_brain(cfg: &FastBrainConfig) -> FastBrainProbe {
+    let started = Instant::now();
+    let thinking_str = cfg.thinking.as_str().to_string();
+    let mut pcfg = match ProviderConfig::from_fast_brain(cfg, None, None) {
+        Ok(c) => c,
+        Err(e) => {
+            return FastBrainProbe {
+                ok: false,
+                latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+                spec: format!("{}:{}", cfg.format.as_str(), cfg.model),
+                thinking: thinking_str,
+                reply_preview: String::new(),
+                error: Some(e),
+            };
+        }
+    };
+    pcfg.timeout_ms = 20_000;
+    let spec = pcfg.spec.to_string();
+    let provider = match create_provider(pcfg) {
+        Ok(p) => p,
+        Err(e) => {
+            return FastBrainProbe {
+                ok: false,
+                latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+                spec,
+                thinking: thinking_str,
+                reply_preview: String::new(),
+                error: Some(e.to_string()),
+            };
+        }
+    };
+    let req = PlanRequest {
+        task: "Connectivity check. Reply immediately with: done \"pong\"".into(),
+        platform: Platform::Windows,
+        mode: Mode::Guide,
+        turn: 1,
+        target_app: None,
+        frame_jpeg: None,
+        ax_elements: Vec::new(),
+        history: Vec::new(),
+        app_notes: Vec::new(),
+    };
+    let mut preview = String::new();
+    match provider.stream_plan(&req, &mut |ev| {
+        if preview.is_empty() {
+            preview = match &ev {
+                PlanEvent::Done(s) => format!("done \"{s}\""),
+                PlanEvent::Say(s) => format!("say \"{s}\""),
+                PlanEvent::Note(s) => format!("note \"{s}\""),
+                PlanEvent::DslLine(c) => c.clone(),
+                PlanEvent::Point { target: t } => format!("point \"{t}\""),
+            };
+        }
+        ControlFlow::Break(())
+    }) {
+        Ok(stats) => FastBrainProbe {
+            ok: true,
+            latency_ms: stats.ttft_ms.unwrap_or(started.elapsed().as_secs_f64() * 1000.0),
+            spec,
+            thinking: thinking_str,
+            reply_preview: if preview.is_empty() { "stream ok".into() } else { preview },
+            error: None,
+        },
+        Err(e) => FastBrainProbe {
+            ok: false,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+            spec,
+            thinking: thinking_str,
+            reply_preview: String::new(),
+            error: Some(e.to_string()),
+        },
+    }
 }

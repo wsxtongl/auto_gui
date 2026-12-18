@@ -1,7 +1,9 @@
 //! Provider and decider `vendor:model` specification parsing, URL validation and secret scrubbing.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
+use autogui_protocol::{FastBrainConfig, FastBrainFormat, ThinkingEffort, ThinkingMode};
 use url::Url;
 
 /// Supported thin HTTP/SSE provider vendors (no heavy vendor SDKs).
@@ -12,6 +14,7 @@ pub enum Vendor {
     Gemini,
     OpenRouter,
     DeepSeek,
+    OpenCodeGo,
     Ollama,
     LmStudio,
     OpenAiCompatible,
@@ -26,6 +29,7 @@ impl Vendor {
             "gemini" | "google" => Some(Self::Gemini),
             "openrouter" => Some(Self::OpenRouter),
             "deepseek" => Some(Self::DeepSeek),
+            "opencode-go" | "opencode_go" | "opencode" => Some(Self::OpenCodeGo),
             "ollama" => Some(Self::Ollama),
             "lmstudio" => Some(Self::LmStudio),
             "openai-compatible" | "custom" => Some(Self::OpenAiCompatible),
@@ -41,6 +45,7 @@ impl Vendor {
             Self::Gemini => "gemini",
             Self::OpenRouter => "openrouter",
             Self::DeepSeek => "deepseek",
+            Self::OpenCodeGo => "opencode-go",
             Self::Ollama => "ollama",
             Self::LmStudio => "lmstudio",
             Self::OpenAiCompatible => "openai-compatible",
@@ -55,6 +60,7 @@ impl Vendor {
             Self::Gemini => Some("GEMINI_API_KEY"),
             Self::OpenRouter => Some("OPENROUTER_API_KEY"),
             Self::DeepSeek => Some("DEEPSEEK_API_KEY"),
+            Self::OpenCodeGo => Some("OPENCODE_API_KEY"),
             Self::OpenAiCompatible => Some("AUTOGUI_CUSTOM_API_KEY"),
             Self::Ollama | Self::LmStudio | Self::Fake => None,
         }
@@ -67,6 +73,7 @@ impl Vendor {
             Self::Gemini => Some("https://generativelanguage.googleapis.com/v1beta"),
             Self::OpenRouter => Some("https://openrouter.ai/api/v1"),
             Self::DeepSeek => Some("https://api.deepseek.com/v1"),
+            Self::OpenCodeGo => Some("https://opencode.ai/zen/go/v1"),
             Self::Ollama => Some("http://127.0.0.1:11434"),
             Self::LmStudio => Some("http://127.0.0.1:1234/v1"),
             Self::OpenAiCompatible | Self::Fake => None,
@@ -80,7 +87,10 @@ impl Vendor {
 
     /// True when the vendor requires an API key unless running against a local test mock.
     pub fn requires_api_key(&self) -> bool {
-        matches!(self, Self::OpenAi | Self::Anthropic | Self::Gemini | Self::OpenRouter | Self::DeepSeek)
+        matches!(
+            self,
+            Self::OpenAi | Self::Anthropic | Self::Gemini | Self::OpenRouter | Self::DeepSeek | Self::OpenCodeGo
+        )
     }
 }
 
@@ -101,7 +111,7 @@ impl ProviderSpec {
         };
         let vendor = Vendor::parse(vendor_str).ok_or_else(|| {
             format!(
-                "unknown provider vendor '{vendor_str}' (expected openai|anthropic|gemini|openrouter|deepseek|ollama|lmstudio|openai-compatible|fake)"
+                "unknown provider vendor '{vendor_str}' (expected openai|anthropic|gemini|openrouter|deepseek|opencode-go|ollama|lmstudio|openai-compatible|fake)"
             )
         })?;
         let model = model_str.trim().to_string();
@@ -166,6 +176,16 @@ pub struct ProviderConfig {
     pub timeout_ms: u64,
     /// Allow non-loopback HTTP only when explicitly set (never enabled by default).
     pub allow_remote_local: bool,
+    /// Thinking / reasoning toggle (`off`, `on`, or `auto`).
+    pub thinking: ThinkingMode,
+    /// Optional thinking / reasoning effort (`auto`, `low`, `medium`, `high`, `max`).
+    pub thinking_effort: ThinkingEffort,
+    /// Optional thinking token budget when `thinking == ThinkingMode::On`.
+    pub thinking_budget: Option<u32>,
+    /// Optional stable session ID (sent as `x-opencode-session` for OpenCode Go).
+    pub session_id: Option<String>,
+    /// Extra HTTP headers to attach to upstream requests (e.g. custom User-Agent or gateway headers).
+    pub extra_headers: BTreeMap<String, String>,
 }
 
 impl ProviderConfig {
@@ -177,7 +197,44 @@ impl ProviderConfig {
             key_env: None,
             timeout_ms: 45_000,
             allow_remote_local: false,
+            thinking: ThinkingMode::Auto,
+            thinking_effort: ThinkingEffort::Auto,
+            thinking_budget: None,
+            session_id: None,
+            extra_headers: BTreeMap::new(),
         }
+    }
+
+    /// Build a `ProviderConfig` from a local `FastBrainConfig` (optionally overriding `thinking` / `thinking_effort`).
+    pub fn from_fast_brain(
+        cfg: &FastBrainConfig,
+        thinking_override: Option<ThinkingMode>,
+        effort_override: Option<ThinkingEffort>,
+    ) -> Result<Self, String> {
+        let clean = cfg.clone().normalized();
+        if clean.model.is_empty() {
+            return Err("fast brain model name is empty".into());
+        }
+        let vendor = match clean.format {
+            FastBrainFormat::Openai => Vendor::OpenAi,
+            FastBrainFormat::OpencodeGo => Vendor::OpenCodeGo,
+            FastBrainFormat::Deepseek => Vendor::DeepSeek,
+        };
+        let mut out = Self::new(ProviderSpec { vendor, model: clean.model });
+        if !clean.base_url.is_empty() {
+            out.base_url = Some(clean.base_url);
+        }
+        if !clean.api_key.is_empty() {
+            out.api_key = Some(clean.api_key);
+        }
+        if !clean.key_env.is_empty() {
+            out.key_env = Some(clean.key_env);
+        }
+        out.thinking = thinking_override.unwrap_or(clean.thinking);
+        out.thinking_effort = effort_override.unwrap_or(clean.thinking_effort);
+        out.thinking_budget = clean.thinking_budget;
+        out.extra_headers = clean.extra_headers;
+        Ok(out)
     }
 
     pub fn resolve_base_url(&self) -> Result<String, String> {
@@ -187,6 +244,7 @@ impl ProviderConfig {
             Vendor::Gemini => std::env::var("AUTOGUI_GEMINI_BASE_URL").ok(),
             Vendor::OpenRouter => std::env::var("AUTOGUI_OPENROUTER_BASE_URL").ok(),
             Vendor::DeepSeek => std::env::var("AUTOGUI_DEEPSEEK_BASE_URL").ok(),
+            Vendor::OpenCodeGo => std::env::var("AUTOGUI_OPENCODE_GO_BASE_URL").ok(),
             Vendor::Ollama => std::env::var("AUTOGUI_OLLAMA_URL").ok(),
             Vendor::LmStudio => std::env::var("AUTOGUI_LMSTUDIO_URL").ok(),
             Vendor::OpenAiCompatible => std::env::var("AUTOGUI_CUSTOM_BASE_URL").ok(),
@@ -224,6 +282,14 @@ impl ProviderConfig {
         let env_name = self.key_env.as_deref().or_else(|| self.spec.vendor.default_key_env());
         if let Some(name) = env_name {
             if let Ok(val) = std::env::var(name) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Ok(Some(trimmed.to_string()));
+                }
+            }
+        }
+        if self.spec.vendor == Vendor::OpenCodeGo && self.key_env.is_none() {
+            if let Ok(val) = std::env::var("OPENCODE_ZEN_API_KEY") {
                 let trimmed = val.trim();
                 if !trimmed.is_empty() {
                     return Ok(Some(trimmed.to_string()));
@@ -293,6 +359,7 @@ pub fn provider_env_status() -> Vec<(&'static str, &'static str, bool)> {
         ("gemini", "GEMINI_API_KEY"),
         ("openrouter", "OPENROUTER_API_KEY"),
         ("deepseek", "DEEPSEEK_API_KEY"),
+        ("opencode-go", "OPENCODE_API_KEY"),
         ("openai-compatible", "AUTOGUI_CUSTOM_API_KEY"),
     ];
     CHECKS

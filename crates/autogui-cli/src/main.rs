@@ -1,6 +1,8 @@
 //! `autogui` unified CLI: MCP server, diagnostics, fixture app and approval console client.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use autogui_brain::{
@@ -15,7 +17,9 @@ use autogui_mcp::{
     default_approval_file, default_companion_file, discover_live_companion, fetch_pending, read_console_info,
     reply_approval, serve_http, serve_stdio, start_approval_console, DynamicStdioBridge, Server,
 };
-use autogui_protocol::{CaptureScope, Decision, Mode, PointerTolerance, SessionBind};
+use autogui_protocol::{
+    CaptureScope, Decision, FastBrainConfig, Mode, PointerTolerance, SessionBind, ThinkingEffort, ThinkingMode,
+};
 use serde_json::json;
 
 const USAGE: &str = "\
@@ -34,10 +38,14 @@ USAGE:
 
 RUN OPTIONS:
   --text <TASK>                           Task prompt (required)
-  --provider <vendor:model>               Planner provider (default: fake:demo; supports openai, anthropic, gemini, openrouter, deepseek, ollama, lmstudio, openai-compatible, fake)
+  --provider <vendor:model>               Planner provider (default: fake:demo; supports openai, anthropic, gemini, openrouter, deepseek, opencode-go, ollama, lmstudio, openai-compatible, fake)
   --decider <local|structured:v:m>        Fast decider backend (default: local)
   --base-url <URL>                        Explicit base URL override for the planner provider
   --key-env <ENV_VAR>                     Custom environment variable name holding the API key
+  --thinking <off|on|auto>                Thinking mode for DeepSeek/OpenCode Go/compatible models (default: auto)
+  --thinking-effort <auto|low|medium|high|max> Reasoning/thinking effort level (default: auto)
+  --thinking-budget <N>                   Optional thinking token budget when --thinking on
+  --header <Name: Value>                  Extra HTTP header (repeatable, e.g. for OpenCode Go or custom gateways)
   --mode dry-run|background|drive|guide   Operating mode (default: dry-run)
   --private <APP|TITLE> | --pid <PID>     Bind a target window in private scope
   --screen                                Use screen capture scope instead of private
@@ -192,6 +200,25 @@ fn parse_mcp_opts(args: &[String]) -> Result<McpOpts, String> {
     })
 }
 
+fn load_fast_brain_from_settings() -> FastBrainConfig {
+    let path = std::env::var("AUTOGUI_SETTINGS_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir().join("settings.json"));
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return FastBrainConfig::default();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return FastBrainConfig::default();
+    };
+    val.get("fast_brain")
+        .and_then(|v| serde_json::from_value::<FastBrainConfig>(v.clone()).ok())
+        .map(FastBrainConfig::normalized)
+        .unwrap_or_default()
+}
+
 fn build_standalone_mcp_server(opts: &McpOpts, scope: CaptureScope) -> Result<Server, String> {
     let approval_hub = if opts.no_approval {
         None
@@ -249,7 +276,8 @@ fn build_standalone_mcp_server(opts: &McpOpts, scope: CaptureScope) -> Result<Se
     } else {
         eprintln!("autogui: mode={} scope={:?} (no initial target bound)", opts.mode.as_str(), scope);
     }
-    Ok(Server::new(session))
+    let fast_brain = Arc::new(Mutex::new(load_fast_brain_from_settings()));
+    Ok(Server::with_fast_brain(Arc::new(Mutex::new(session)), fast_brain))
 }
 
 fn cmd_mcp(args: &[String]) -> i32 {
@@ -617,6 +645,10 @@ struct RunOpts {
     decider: String,
     base_url: Option<String>,
     key_env: Option<String>,
+    thinking: ThinkingMode,
+    thinking_effort: ThinkingEffort,
+    thinking_budget: Option<u32>,
+    extra_headers: BTreeMap<String, String>,
     mode: Mode,
     private: Option<String>,
     pid: Option<u32>,
@@ -638,6 +670,10 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts, String> {
     let mut decider = "local".to_string();
     let mut base_url = None;
     let mut key_env = None;
+    let mut thinking = ThinkingMode::Auto;
+    let mut thinking_effort = ThinkingEffort::Auto;
+    let mut thinking_budget = None;
+    let mut extra_headers = BTreeMap::new();
     let mut mode = Mode::DryRun;
     let mut private = None;
     let mut pid = None;
@@ -665,6 +701,33 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts, String> {
             "--decider" => decider = value("--decider")?,
             "--base-url" => base_url = Some(value("--base-url")?),
             "--key-env" => key_env = Some(value("--key-env")?),
+            "--thinking" => {
+                let raw = value("--thinking")?;
+                thinking = ThinkingMode::parse(&raw)
+                    .ok_or_else(|| format!("invalid --thinking '{raw}' (expected off|on|auto)"))?;
+            }
+            "--thinking-effort" => {
+                let raw = value("--thinking-effort")?;
+                thinking_effort = ThinkingEffort::parse(&raw)
+                    .ok_or_else(|| format!("invalid --thinking-effort '{raw}' (expected auto|low|medium|high|max)"))?;
+            }
+            "--thinking-budget" => {
+                let raw = value("--thinking-budget")?;
+                let b: u32 = raw.parse().map_err(|_| format!("invalid --thinking-budget '{raw}'"))?;
+                thinking_budget = Some(b.clamp(64, 32_768));
+            }
+            "--header" => {
+                let raw = value("--header")?;
+                let (k, v) = raw
+                    .split_once(':')
+                    .ok_or_else(|| format!("invalid --header '{raw}' (expected 'Name: Value')"))?;
+                let name = k.trim().to_string();
+                let val = v.trim().to_string();
+                if name.is_empty() || val.is_empty() {
+                    return Err(format!("invalid --header '{raw}' (name and value must be non-empty)"));
+                }
+                extra_headers.insert(name, val);
+            }
             "--mode" => mode = parse_mode(&value("--mode")?)?,
             "--dry-run" => mode = Mode::DryRun,
             "--private" => private = Some(value("--private")?),
@@ -704,6 +767,10 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts, String> {
         decider,
         base_url,
         key_env,
+        thinking,
+        thinking_effort,
+        thinking_budget,
+        extra_headers,
         mode,
         private,
         pid,
@@ -749,6 +816,10 @@ fn cmd_run(args: &[String]) -> i32 {
     let mut pcfg = ProviderConfig::new(pspec);
     pcfg.base_url = opts.base_url.clone();
     pcfg.key_env = opts.key_env.clone();
+    pcfg.thinking = opts.thinking;
+    pcfg.thinking_effort = opts.thinking_effort;
+    pcfg.thinking_budget = opts.thinking_budget;
+    pcfg.extra_headers = opts.extra_headers.clone();
     let provider = match create_provider(pcfg) {
         Ok(p) => p,
         Err(e) => {

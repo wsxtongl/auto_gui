@@ -25,7 +25,7 @@
 
 ### 第 1 步：下载并解压
 
-前往 **[Releases](https://github.com/wsxtongl/auto_gui/releases)** 下载最新版 `AutoGUI-v0.2.0-windows-x64.zip`，解压到一个**固定目录**（例如 `C:\AutoGUI\`，不要留在临时解压文件夹里）。
+前往 **[Releases](https://github.com/wsxtongl/auto_gui/releases)** 下载最新版 `AutoGUI-v*-windows-x64.zip`，解压到一个**固定目录**（例如 `C:\AutoGUI\`，不要留在临时解压文件夹里）。
 
 解压后包含：
 - `autogui.exe` — MCP 桥接服务与 CLI
@@ -106,6 +106,7 @@ args = ["mcp"]
 - **右上角「设置」**（支持 `简体中文 / English` 实时切换）：
   - **应用规则**：按软件进程名（可点「当前」一键填入已绑定进程）与窗口标题配置 `放行 / 需确认 / 禁止` 以及单应用工作区模式；自上而下优先匹配。
   - **全局默认**：未命中应用规则时的兜底策略（含「日常推荐」「拦截发消息」「严格模式」3 个快捷预设）。
+  - **快手模型（`gui_fast_run`）**：支持 **OpenAI 标准格式**、**OpenCode Go 套餐订阅格式**（自动附带 `x-opencode-session` / `x-opencode-client` / `x-opencode-request` / `User-Agent` 路由头）及 **DeepSeek 官方格式**，支持多模态传图、**思考模式开关**（`off` 关闭思考极速 / `on` 开启思考 / `auto` 自动）、**5 档思考强度 `reasoning_effort`**（`auto` / `low` / `medium` / `high` / `max` + 可选思考预算）、任意自定义请求头与一键「测试连通」。开启后，Codex 可直接调用 `gui_fast_run` 将多步桌面子任务交给本地快模型高速闭环跑完。
   - **通用**：切换界面语言、默认工作区保护、审批超时时间、指针接管灵敏度、恢复默认。
 - **托盘常驻省内存**：关闭伴侣主窗口不会退出程序，而是释放 WebView2 界面进程并缩回右下角托盘（内存降至 ~16.75 MB）；右键托盘图标可随时打开面板、切换工作区/接管或急停。
 
@@ -150,11 +151,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version 
 ### 运行测试与质量检查
 
 ```powershell
-cargo test --workspace --locked                                  # 106 项离线单测 + MCP/Brain/Bridge 契约测试
+cargo test --workspace --locked                                  # 109 项离线单测 + MCP/Brain/Bridge 契约测试
 cargo clippy --workspace --all-targets --locked -- -D warnings   # 零警告检查
 
 # 真实 Windows 端到端测试（Node >= 22，无第三方依赖）
-node scripts/e2e_mcp.mjs                                         # 全部 9 个 MCP 工具 + OCR + 工作流 + ROI 熔断
+node scripts/e2e_mcp.mjs                                         # 全部 10 个 MCP 工具 + OCR + 工作流 + ROI 熔断
 node scripts/e2e_companion.mjs                                   # Tauri v2 伴侣壳 + 审批预览浮窗 + 透明 Overlay
 node scripts/e2e_bridge.mjs                                      # Codex stdio 自动桥接伴侣 + --tray + replay/bench
 node scripts/e2e_brain.mjs                                       # autogui run 流式逐行规划 + SSE 模拟服务端到端
@@ -167,8 +168,9 @@ node scripts/e2e_codex.mjs                                       # 真实 codex-
 # 启动内置测试靶子窗口（普通文本框、密码框、Save/Send/Delete/No effect 按钮）
 autogui fixture-app --title "AutoGUI Fixture" --sentinel "SENTINEL-PW-42"
 
-# 使用内置流式多模型大脑（无需 API Key 可先试 fake:demo；支持 openai/anthropic/gemini/openrouter/deepseek/ollama/lmstudio）
+# 使用内置流式多模型大脑（支持 openai/anthropic/gemini/openrouter/deepseek/opencode-go/ollama/lmstudio，支持 --thinking / --thinking-effort / --header）
 autogui run --provider fake:demo --decider local --mode dry-run --private "AutoGUI Fixture" --text "demo"
+autogui run --provider opencode-go:deepseek-v4.1-flash --thinking on --thinking-effort low --mode background --private "AutoGUI Fixture" --text "填表并保存"
 
 # 查看六时钟延迟报表 / 离线测量本机采集、AX 与 OCR 耗时
 autogui replay
@@ -182,7 +184,7 @@ autogui approve <confirm_id> --decision cancel
 
 ---
 
-## 已实现 MCP 工具（全部 9 个契约工具）
+## 已实现 MCP 工具（10 个工具）
 
 | 工具 | 说明 |
 | :--- | :--- |
@@ -194,6 +196,7 @@ autogui approve <confirm_id> --decision cancel
 | `gui_point` | 按自然语言描述定位候选坐标：`AX 树 -> Windows.Media.Ocr 本地离线 OCR -> 本地环回 Ollama VLM`，绝不执行点击。 |
 | `gui_annotate` | 在透明点击穿透 Overlay 绘制 `box`/`circle`/`arrow`/`step`/`label`/`card` 或 `erase`/`clear`，绝不注入系统输入。 |
 | `gui_workflow` | 管理参数化本地工作流（`save`/`list`/`run`/`delete`），支持 `wait_for`/`expect`/`sleep_ms` 与安全参数转义，零 LLM 费用。 |
+| `gui_fast_run` | 将已绑定窗口上的多步桌面子任务委派给本地多模态快手模型（OpenAI 标准 / OpenCode Go 套餐 / DeepSeek，可开关思考），单次调用完成本地高速闭环并受全部安全门保护。 |
 | `gui_stop` | 立即取消待审批、释放全部按住按键并暂停会话；再次 `gui_bind_session` 才恢复。 |
 
 ## DSL 指令速查（`gui_act.lines`）
@@ -215,8 +218,9 @@ wait 250                                          等待毫秒
 keydown ctrl | keyup ctrl                         按住/松开按键（急停时自动统一释放）
 ```
 
-## 架构与契约文档
+## 架构、路线图与工程交接文档
 
+- 给下一位开发 Agent 的交接手册：[docs/HANDOFF.md](docs/HANDOFF.md)
 - 完整架构与工程设计：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 分阶段路线图与验收标准（M1–M4）：[docs/ROADMAP.md](docs/ROADMAP.md)
 - Client–Daemon 统一通信协议（JSON Schema 2020-12）：[protocol/v1/schema.json](protocol/v1/schema.json)

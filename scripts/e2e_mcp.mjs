@@ -140,9 +140,9 @@ async function main() {
   const tools = await rpc('tools/list', {});
   const names = (tools.tools ?? []).map(t => t.name).sort();
   check(JSON.stringify(names) === JSON.stringify([
-    'gui_act', 'gui_annotate', 'gui_ax_query', 'gui_bind_session', 'gui_list_windows',
+    'gui_act', 'gui_annotate', 'gui_ax_query', 'gui_bind_session', 'gui_fast_run', 'gui_list_windows',
     'gui_observe', 'gui_point', 'gui_stop', 'gui_workflow',
-  ]), 'tools/list exposes all 9 M2 contract tools', JSON.stringify(names));
+  ]), 'tools/list exposes all 10 contract tools', JSON.stringify(names));
 
   // 3. gui_list_windows
   const lw = await callTool('gui_list_windows', {});

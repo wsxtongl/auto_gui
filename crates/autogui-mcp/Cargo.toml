@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+autogui-brain = { path = "../autogui-brain" }
 autogui-core = { path = "../autogui-core" }
 autogui-protocol = { path = "../autogui-protocol" }
 serde.workspace = true

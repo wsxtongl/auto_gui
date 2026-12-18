@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use autogui_core::{ApprovalHub, FakeBackend, Session, SessionConfig};
 use autogui_mcp::Server;
-use autogui_protocol::{CaptureScope, Mode};
+use autogui_protocol::{CaptureScope, FastBrainConfig, FastBrainFormat, Mode, ThinkingMode};
 use serde_json::{json, Value};
 
 fn test_server(hub: Option<Arc<ApprovalHub>>) -> Server {
@@ -63,6 +63,7 @@ fn initialize_and_tools_list() {
             "gui_point",
             "gui_annotate",
             "gui_workflow",
+            "gui_fast_run",
             "gui_stop"
         ]
     );
@@ -300,4 +301,90 @@ fn point_annotate_and_workflow_over_mcp() {
     assert_eq!(bad_kind["isError"], true);
     let no_steps = call(&mut s, "gui_workflow", json!({ "action": "save", "name": "x" }));
     assert_eq!(no_steps["isError"], true);
+}
+
+#[test]
+fn gui_fast_run_refuses_when_disabled_and_runs_opencode_go_when_enabled() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let mut s = test_server(None);
+    let _ = call(&mut s, "gui_bind_session", json!({ "mode": "background", "target_app": "FixtureApp.exe" }));
+
+    // Disabled by default -> fail closed with helpful error code.
+    let disabled = call(&mut s, "gui_fast_run", json!({ "task": "Type hello" }));
+    assert_eq!(disabled["isError"], true);
+    assert_eq!(text_payload(&disabled)["error_code"], "fast_brain_disabled");
+
+    // Local mock OpenCode Go SSE server.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            let _ = reader.read_line(&mut req_line);
+            let mut headers = String::new();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_len = rest.trim().parse().unwrap_or(0);
+                }
+                headers.push_str(&line);
+            }
+            let mut body_bytes = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_bytes);
+            }
+            let sse = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"type #1 \\\"Fast DeepSeek\\\"\\n\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"Typed fast\\\"\\n\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                sse.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(sse.as_bytes());
+            let _ = stream.flush();
+            return (headers, String::from_utf8_lossy(&body_bytes).to_string());
+        }
+        (String::new(), String::new())
+    });
+
+    s.set_fast_brain(FastBrainConfig {
+        enabled: true,
+        format: FastBrainFormat::OpencodeGo,
+        base_url: format!("http://{addr}/v1"),
+        model: "deepseek-v4.1-flash".into(),
+        api_key: "oc-go-test-token".into(),
+        thinking: ThinkingMode::Off,
+        include_image: true,
+        max_turns: 4,
+        ..FastBrainConfig::default()
+    });
+
+    let res = call(&mut s, "gui_fast_run", json!({ "task": "Type Fast DeepSeek into Full name" }));
+    assert_eq!(res["isError"], false, "{res}");
+    let payload = text_payload(&res);
+    assert_eq!(payload["ok"], true, "{payload}");
+    assert_eq!(payload["format"], "opencode_go");
+    assert_eq!(payload["thinking"], "off");
+    assert_eq!(payload["done_summary"], "Typed fast");
+    assert_eq!(payload["commands"].as_array().unwrap().len(), 1);
+    assert_eq!(payload["commands"][0]["result"]["via"], "ax-value");
+
+    let (headers, body_str) = srv.join().unwrap();
+    let lower_h = headers.to_ascii_lowercase();
+    assert!(lower_h.contains("x-opencode-session: autogui-sess-"), "headers={headers}");
+    assert!(lower_h.contains("x-opencode-client: cli"), "headers={headers}");
+    let body: Value = serde_json::from_str(&body_str).unwrap();
+    assert_eq!(body["model"], "deepseek-v4.1-flash");
+    assert_eq!(body["thinking"]["type"], "disabled");
 }

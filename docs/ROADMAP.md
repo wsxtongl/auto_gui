@@ -80,11 +80,16 @@
 - [x] **流式逐行执行 + 独立 Decider + `autogui run` CLI**：`BrainRunner` 通过增量 `SseReader`/`NdjsonReader` + `LineAssembler` 在模型吐出完整 DSL 行的瞬间立即过安全门执行（记录 `ttfa_ms`），遇到 `no_approval_ui` / `approval_canceled` / `roi_unchanged_abort` / `kill_switch` 立即 `ControlFlow::Break` 中断 HTTP 流；`LocalDecider` + `StructuredDecider` 负责完成判定/计划过期/风险复核（本地启发式风险底线不可被远程模型削弱，畸形 JSON 失败关闭）；已通过 16 项离线与本地模拟 HTTP SSE/NDJSON 测试及 16 项真窗口 `scripts/e2e_brain.mjs` 实测。
 - [ ] **实时与订阅复用**：支持 Gemini Live / OpenAI Realtime 与持久化沙箱 Codex CLI 桥接。
 - [ ] **可选本地语音（Feature Flag）**：20ms 静默抢跑 VAD（6/13 块提前启动）+ 内置 ONNX ASR（Parakeet / Whisper）+ 中英多语言本地指令直达（< 300ms 本地滚动/切标签/编号点击）。
-- [x] **六时钟回放与压测 + Codex 底座实用化升级（2026-12-17）**：
+- [x] **六时钟回放与压测 + Codex 底座实用化升级（2026-12-17 ~ 2026-12-18）**：
   - 上线 `autogui replay [PATH] [--limit N] [--json]`（读取六时钟 JSONL，输出逐命令耗时表及 P50/P95/Max 汇总）与 `autogui bench [--private APP | --screen] [--runs N]`（离线压测窗口枚举、AX 树、WGC 热抓帧与离线 Windows OCR 延迟）。
   - 打通 **`autogui mcp` (stdio) -> 运行中 `autogui-companion` 自动桥接**（`companion.json` + 256-bit 每进程随机 Bearer Token）：Codex 挂载标准 stdio MCP 即可零配置复用伴侣壳的托盘监控、Overlay 与局部 JPEG 预览审批弹窗（无伴侣壳时自动回退无头模式）。
   - 伴侣壳新增 **`--tray` 极低内存托盘模式**及关窗销毁主 WebView2：托盘空载零 WebView2 进程，实测仅 **16.75 MB** Working Set（点击托盘 "Show Companion" 按需重建主窗）。
-  - 已通过 `cargo test --workspace --locked`（**97 项全通过**）、零警告 `clippy` 与 `scripts/e2e_bridge.mjs`（14/14 项全通过）。
+  - 上线 **工作区保护（Workspace Guard：`Behind` / `Split` / `Off`）**：默认在 Codex 等工作窗背后还原并排版目标窗，阻止目标窗最大化/全屏抢占焦点；后台动作后自动恢复前台焦点。
+  - 上线 **三层可定制安全门与全中文伴侣 UI**：硬底线（密码框 + `Ctrl+Alt+Delete`）> 有序按应用/窗口规则 `AppRule`（含审批弹窗一键「本应用以后放行」安全类别记忆）> 全局默认预设；支持 `简体中文 / English` 实时切换与本地原子持久化 `settings.json`。
+  - 扩展 Drive 模式绘图与拖拽 DSL（`drag`、`stroke`、`mousedown`、`mouseup`），每步检查急停与接管。
+  - 上线 **本地多模态快手闭环（第 10 个 MCP 工具 `gui_fast_run`）**：支持 **OpenAI 标准格式**、**OpenCode Go 套餐订阅格式**（自动注入 `x-opencode-session` / `x-opencode-client` / `x-opencode-request` / `User-Agent` 路由头）与 **DeepSeek 官方格式**；支持思考模式开关（`off` / `on` / `auto`）、5 档思考强度 `reasoning_effort`（`auto` / `low` / `medium` / `high` / `max`）、可选思考预算、自定义 HTTP 请求头、SSE 自动跳过 `reasoning_content`，以及伴侣「设置 → 快手模型」热配置与一键「测试连通」。
+  - 补齐 Windows 绿色分发打包脚本（`scripts/package-release.ps1`）与 Codex 一键接入脚本（`scripts/setup-codex.ps1`），并新增交接文档 [docs/HANDOFF.md](HANDOFF.md)。
+  - 已通过 `cargo test --workspace --locked`（**109 项全通过**）、零警告 `clippy` 与 `scripts/e2e_bridge.mjs`（14/14 项全通过）。
 
 ### 验收标准（DoD）
 1. 本地 Ollama `qwen3-vl:2b-instruct` 定位基准测试命中率 ≥ 6/7，单次定位中位耗时 < 1.5s。

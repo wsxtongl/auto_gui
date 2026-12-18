@@ -3,8 +3,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use autogui_brain::{create_provider, BrainRunner, LocalDecider, ProviderConfig, RunConfig};
 use autogui_core::{base64_encode, ActLine, PointStrategy, Session, StepKind, WorkflowStep, MAX_WORKFLOW_STEPS};
-use autogui_protocol::{AxElements, CaptureScope, Mode, Rect, SessionBind, StopSource};
+use autogui_protocol::{
+    AxElements, CaptureScope, FastBrainConfig, Mode, Rect, SessionBind, StopSource, ThinkingEffort, ThinkingMode,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -12,7 +15,7 @@ pub const SERVER_NAME: &str = "autogui";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// Tools implemented in M2 (all 9 contract tools).
+/// Tools implemented in AutoGUI MCP (10 tools: 9 core + `gui_fast_run` local fast multimodal executor).
 pub const IMPLEMENTED_TOOLS: &[&str] = &[
     "gui_list_windows",
     "gui_bind_session",
@@ -22,11 +25,13 @@ pub const IMPLEMENTED_TOOLS: &[&str] = &[
     "gui_point",
     "gui_annotate",
     "gui_workflow",
+    "gui_fast_run",
     "gui_stop",
 ];
 
 pub struct Server {
     session: Arc<Mutex<Session>>,
+    fast_brain: Arc<Mutex<FastBrainConfig>>,
     tools: Vec<Value>,
     batch_seq: u64,
 }
@@ -144,6 +149,22 @@ struct WorkflowArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FastRunArgs {
+    task: String,
+    #[serde(default)]
+    max_turns: Option<u32>,
+    #[serde(default)]
+    include_image: Option<bool>,
+    #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
+    thinking_effort: Option<String>,
+    #[serde(default = "default_true")]
+    verify_roi: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StopArgs {}
 
 fn tool_ok(text: String) -> Value {
@@ -214,6 +235,11 @@ impl Server {
 
     /// Share a session between the MCP server and an in-process companion UI / daemon.
     pub fn from_shared(session: Arc<Mutex<Session>>) -> Self {
+        Self::with_fast_brain(session, Arc::new(Mutex::new(FastBrainConfig::default())))
+    }
+
+    /// Share both a `Session` and live-editable `FastBrainConfig` (used by Companion & CLI).
+    pub fn with_fast_brain(session: Arc<Mutex<Session>>, fast_brain: Arc<Mutex<FastBrainConfig>>) -> Self {
         let contract: Value =
             serde_json::from_str(include_str!("../../../protocol/v1/mcp-tools.json")).expect("valid mcp-tools.json");
         let tools = contract["tools"]
@@ -223,11 +249,19 @@ impl Server {
             .filter(|t| t["name"].as_str().map(|n| IMPLEMENTED_TOOLS.contains(&n)).unwrap_or(false))
             .cloned()
             .collect();
-        Self { session, tools, batch_seq: 0 }
+        Self { session, fast_brain, tools, batch_seq: 0 }
     }
 
     pub fn shared(&self) -> Arc<Mutex<Session>> {
         self.session.clone()
+    }
+
+    pub fn fast_brain_handle(&self) -> Arc<Mutex<FastBrainConfig>> {
+        self.fast_brain.clone()
+    }
+
+    pub fn set_fast_brain(&self, cfg: FastBrainConfig) {
+        *self.fast_brain.lock().unwrap_or_else(|e| e.into_inner()) = cfg.normalized();
     }
 
     fn lock(&self) -> MutexGuard<'_, Session> {
@@ -271,7 +305,7 @@ impl Server {
                         "protocolVersion": version,
                         "capabilities": { "tools": { "listChanged": false } },
                         "serverInfo": { "name": SERVER_NAME, "version": SERVER_VERSION },
-                        "instructions": "AutoGUI desktop control. Default mode is dry-run. Call gui_list_windows, gui_bind_session, gui_observe, then gui_act. Prefer background mode (#N element actions + background scroll) over drive mode for browsers and standard desktop apps so you never steal the user's mouse or keyboard focus. Workspace Guard is active by default (behind or split): NEVER maximize or fullscreen the target window, NEVER press Maximize/Win+Up/F11, and NEVER spawn a shell browser window over the user's chat when an existing browser window (even minimized) can be bound via gui_bind_session (which restores it silently without stealing focus). Drive mode (requires local human 'Allow Drive mode' consent in tray/panel or --allow-drive) supports click, move, drag X1 Y1 X2 Y2, stroke X1 Y1 X2 Y2 ..., mousedown/mouseup, type and press; human mouse/key input or double-Esc immediately stops and releases all held keys/buttons. High-risk actions require explicit human approval; they fail closed without it. gui_point never clicks; gui_annotate only draws overlay hints."
+                        "instructions": "AutoGUI desktop control. Default mode is dry-run. Call gui_list_windows, gui_bind_session, gui_observe, then gui_act. For multi-step sub-tasks on a bound window, you may call gui_fast_run to delegate the observe-act-verify loop to AutoGUI's local fast multimodal executor (if enabled by the user in AutoGUI Companion Settings -> Fast Model) instead of round-tripping every step. Prefer background mode (#N element actions + background scroll) over drive mode for browsers and standard desktop apps so you never steal the user's mouse or keyboard focus. Workspace Guard is active by default (behind or split): NEVER maximize or fullscreen the target window, NEVER press Maximize/Win+Up/F11, and NEVER spawn a shell browser window over the user's chat when an existing browser window (even minimized) can be bound via gui_bind_session (which restores it silently without stealing focus). Drive mode (requires local human 'Allow Drive mode' consent in tray/panel or --allow-drive) supports click, move, drag X1 Y1 X2 Y2, stroke X1 Y1 X2 Y2 ..., mousedown/mouseup, type and press; human mouse/key input or double-Esc immediately stops and releases all held keys/buttons. High-risk actions require explicit human approval; they fail closed without it. gui_point never clicks; gui_annotate only draws overlay hints."
                     }),
                 ))
             }
@@ -300,6 +334,7 @@ impl Server {
             "gui_point" => self.tool_point(args),
             "gui_annotate" => self.tool_annotate(args),
             "gui_workflow" => self.tool_workflow(args),
+            "gui_fast_run" => self.tool_fast_run(args),
             "gui_stop" => self.tool_stop(args),
             other => tool_err("unsupported", format!("tool '{other}' is not implemented")),
         }
@@ -583,6 +618,87 @@ impl Server {
                 }
             }
             other => invalid_args(format!("action must be list|save|run|delete, got '{other}'")),
+        }
+    }
+
+    fn tool_fast_run(&mut self, args: &Value) -> Value {
+        let a: FastRunArgs = match parse_args(args) {
+            Ok(a) => a,
+            Err(e) => return e,
+        };
+        let task = a.task.trim();
+        if task.is_empty() || task.len() > 2000 {
+            return invalid_args("task must be 1..=2000 characters");
+        }
+        let thinking_override = match a.thinking.as_deref() {
+            None => None,
+            Some(raw) => match ThinkingMode::parse(raw) {
+                Some(m) => Some(m),
+                None => return invalid_args(format!("thinking must be off|on|auto, got '{raw}'")),
+            },
+        };
+        let effort_override = match a.thinking_effort.as_deref() {
+            None => None,
+            Some(raw) => match ThinkingEffort::parse(raw) {
+                Some(e) => Some(e),
+                None => return invalid_args(format!("thinking_effort must be auto|low|medium|high|max, got '{raw}'")),
+            },
+        };
+        if let Some(mt) = a.max_turns {
+            if !(1..=20).contains(&mt) {
+                return invalid_args("max_turns must be between 1 and 20");
+            }
+        }
+
+        let fb = self.fast_brain.lock().unwrap_or_else(|e| e.into_inner()).clone().normalized();
+        if !fb.enabled {
+            return tool_err(
+                "fast_brain_disabled",
+                "Local fast model is disabled. Ask the user to enable and configure it in AutoGUI Companion (Settings -> Fast Model), or fall back to gui_observe + gui_act.",
+            );
+        }
+
+        let pcfg = match ProviderConfig::from_fast_brain(&fb, thinking_override, effort_override) {
+            Ok(c) => c,
+            Err(e) => return tool_err("fast_brain_not_configured", e),
+        };
+        let effective_thinking = pcfg.thinking;
+        let effective_effort = pcfg.thinking_effort;
+        let provider = match create_provider(pcfg) {
+            Ok(p) => p,
+            Err(e) => return tool_err("fast_brain_not_configured", e.to_string()),
+        };
+
+        let run_cfg = RunConfig {
+            max_turns: a.max_turns.unwrap_or(fb.max_turns).clamp(1, 20),
+            include_image: a.include_image.unwrap_or(fb.include_image),
+            verify_roi: a.verify_roi,
+            ..RunConfig::default()
+        };
+
+        let mut session = self.lock();
+        let runner = BrainRunner::new(provider.as_ref(), &LocalDecider, run_cfg);
+        match runner.run(&mut session, task) {
+            Ok(outcome) => tool_ok(
+                json!({
+                    "ok": outcome.ok,
+                    "provider": outcome.provider,
+                    "format": fb.format.as_str(),
+                    "thinking": effective_thinking.as_str(),
+                    "thinking_effort": effective_effort.as_str(),
+                    "mode": outcome.mode,
+                    "turns": outcome.turns,
+                    "commands": outcome.commands,
+                    "says": outcome.says,
+                    "done_summary": outcome.done_summary,
+                    "stop_reason": outcome.stop_reason,
+                    "ttfa_ms": outcome.ttfa_ms,
+                    "total_ms": outcome.total_ms,
+                    "state": outcome.state,
+                })
+                .to_string(),
+            ),
+            Err(e) => tool_err("fast_brain_error", e.to_string()),
         }
     }
 
